@@ -35,6 +35,8 @@ export const clickColumns = columnGuard(/\b(kind|ref|ua_hash)\b/);
 // clicks.source (the click's origin) came later than kind/ref/ua_hash: its own guard, so a database that has those but
 // not this one still records them
 export const clickSourceColumn = columnGuard(/\bsource\b/);
+// clicks.channel and commissions.channel (the reader's arrival channel, see channel.ts): one migration adds both
+export const channelColumns = columnGuard(/\bchannel\b/);
 // coupons.brand (the /marcas pages, see dealBrands)
 export const couponBrandColumn = columnGuard(/\bbrand\b/);
 

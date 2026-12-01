@@ -2,7 +2,8 @@
 // clicks and copies (clicks table), AI bots and MCP calls (ai-stats.ts) and the automatic guides / AI costs. Each outside
 // source fails on its own: the page still shows the rest and says what is missing.
 import { sql } from "./db";
-import { commissionsBetween, type CommissionTotals } from "./commissions";
+import { commissionsBetween, salesBetween, type CommissionTotals, type Money, type SaleRow } from "./commissions";
+import { channelColumns } from "./tracking-columns.ts";
 import { guideSlugs } from "./store-guides.ts";
 import { assistantOfSource } from "./ai-traffic.ts";
 import { ASSISTANT_SOURCES as AI_SOURCES } from "./click-signals.ts";
@@ -25,13 +26,15 @@ export interface DayPoint { day: string; visits: number; clicks: number; aiVisit
 export interface QueryRow { query: string; impressions: number; clicks: number; position: number; bImpressions: number | null; bClicks: number | null; bPosition: number | null }
 export interface StoreStat { slug: string; name: string; guide: "published" | "scheduled" | "rejected" | "none"; impressions: number; position: number | null; visits: number; clicks: number; earned: number }
 export interface SourceState { ok: boolean; note: string }
+// Clicks to stores and Awin sales for one origin (clicks.source: where on CuponLab) or one arrival channel (clicks.channel)
+export interface OriginRow { key: string; clicks: number; sales: number; earned: number }
 
 export interface Stats {
   range: ReturnType<typeof dateRange>; days: StatsRange;
   sources: { search: SourceState; ga4: SourceState; bing: SourceState; bots: SourceState; mcp: SourceState; awin: SourceState };
   approved: number; // commissions of the period already approved by the network
   cur: Totals; prev: Totals;
-  daily: DayPoint[]; origins: { source: string; clicks: number }[]; queries: QueryRow[]; stores: StoreStat[];
+  daily: DayPoint[]; origins: OriginRow[]; channels: OriginRow[]; sales: SaleRow[]; queries: QueryRow[]; stores: StoreStat[];
   guides: { published: number; scheduled: number; next: { name: string; at: Date } | null }; aiCost: number;
   bing: { position: number | null; prevPosition: number | null; better: number }; // better: searches where Bing ranks us higher than Google
   assistants: { name: string; visits: number; prev: number }[]; bots: BotStats["bots"]; botsToday: BotStats["today"]; mcp: Omit<McpStats, "ready"> & { clicks: number };
@@ -44,11 +47,22 @@ const days = (start: string, end: string): string[] => {
 };
 
 async function own(start: string, end: string) {
-  const rows = await sql()<{ day: string; kind: string; source: string; store_id: number; n: number }[]>`
-    SELECT to_char((at AT TIME ZONE 'Europe/Madrid')::date, 'YYYY-MM-DD') AS day, kind, source, store_id, count(*)::int AS n
-    FROM clicks WHERE (at AT TIME ZONE 'Europe/Madrid')::date BETWEEN ${start}::date AND ${end}::date
-    GROUP BY 1, 2, 3, 4`;
-  return rows.map((r) => ({ ...r }));
+  return channelColumns.run(async (withChannel) => {
+    const s = sql();
+    const rows = await s<{ day: string; kind: string; source: string; channel: string; store_id: number; n: number }[]>`
+      SELECT to_char((at AT TIME ZONE 'Europe/Madrid')::date, 'YYYY-MM-DD') AS day, kind, source,
+        ${withChannel ? s`channel` : s`''::text AS channel`}, store_id, count(*)::int AS n
+      FROM clicks WHERE (at AT TIME ZONE 'Europe/Madrid')::date BETWEEN ${start}::date AND ${end}::date
+      GROUP BY 1, 2, 3, 4, 5`;
+    return rows.map((r) => ({ ...r }));
+  });
+}
+
+// Clicks per key next to the sales and commission per key, most clicks (then most earned) first
+function originRows(clicks: Map<string, number>, money: Map<string, Money>): OriginRow[] {
+  const keys = new Set([...clicks.keys(), ...money.keys()]);
+  return [...keys].map((key) => ({ key, clicks: clicks.get(key) ?? 0, sales: money.get(key)?.sales ?? 0, earned: money.get(key)?.earned ?? 0 }))
+    .sort((a, b) => b.clicks - a.clicks || b.earned - a.earned);
 }
 
 type Ai = { daily: Map<string, number>; by: Map<string, number>; prevBy: Map<string, number> };
@@ -140,7 +154,7 @@ const isClick = (kind: string) => kind === "go" || kind === "untracked";
 
 export async function loadStats(d: StatsRange): Promise<Stats> {
   const r = dateRange(d);
-  const [g, b, bots, mcp, cur, prev, stores, guides, [cost], money, prevMoney, [awin]] = await Promise.all([
+  const [g, b, bots, mcp, cur, prev, stores, guides, [cost], money, prevMoney, [awin], sales] = await Promise.all([
     googleCached(r),
     bingCached(),
     botStats(r.start, r.end, r.prevStart, r.prevEnd).catch((e) => { console.error("stats bots failed", e); return null; }),
@@ -155,6 +169,7 @@ export async function loadStats(d: StatsRange): Promise<Stats> {
     commissionsBetween(r.start, r.end),
     commissionsBetween(r.prevStart, r.prevEnd),
     sql()<{ n: number }[]>`SELECT count(*)::int AS n FROM network_accounts WHERE network = 'awin'`,
+    salesBetween(r.start, r.end),
   ]);
   const inRange = (day: string, start: string, end: string) => day >= start && day <= end;
   const bingSum = (start: string, end: string, k: "clicks" | "impressions") => (b.traffic ? sum(b.traffic.filter((x) => inRange(x.day, start, end)).map((x) => x[k])) : null);
@@ -183,8 +198,9 @@ export async function loadStats(d: StatsRange): Promise<Stats> {
     aiVisits: g.ga4?.ai.daily.get(day) ?? 0,
     liveReads: bots?.liveDaily.get(day) ?? 0,
   }));
-  const origins = [...cur.filter((x) => isClick(x.kind)).reduce((m, x) => m.set(x.source, (m.get(x.source) ?? 0) + x.n), new Map<string, number>())]
-    .map(([source, clicks]) => ({ source, clicks })).sort((a, b) => b.clicks - a.clicks);
+  const countBy = (k: "source" | "channel") => cur.filter((x) => isClick(x.kind)).reduce((m, x) => m.set(x[k], (m.get(x[k]) ?? 0) + x.n), new Map<string, number>());
+  const origins = originRows(countBy("source"), money.bySource);
+  const channels = originRows(countBy("channel"), money.byChannel);
   // Google's and Bing's searches side by side (by the same lowercase text); a search only Bing has gets Google's zeros
   const bingBy = new Map(bingQ.map((x) => [x.keys[0], x]));
   const queries: QueryRow[] = (g.search?.queries ?? []).map((x) => {
@@ -223,13 +239,13 @@ export async function loadStats(d: StatsRange): Promise<Stats> {
     approved: money.approved,
     cur: totals(cur, g.search?.cur, g.ga4 ? sum([...g.ga4.daily.values()]) : null, money, r.start, r.end, true),
     prev: totals(prev, g.search?.prev, g.ga4 ? g.ga4.prev : null, prevMoney, r.prevStart, r.prevEnd, false),
-    daily, origins, queries, stores: storeStats,
+    daily, origins, channels, sales, queries, stores: storeStats,
     guides: { published: guides.filter((x) => x.status === "published").length, scheduled: guides.filter((x) => x.status === "scheduled" || x.draft).length, next: next ? { name: next.name, at: next.publish_at } : null },
     aiCost: cost?.cost ?? 0,
     bing: { position: posOf(bingQ), prevPosition: posOf(bingPrevQ), better: bingBetter },
     assistants: g.ga4 ? [...g.ga4.ai.by].map(([name, visits]) => ({ name, visits, prev: g.ga4!.ai.prevBy.get(name) ?? 0 })).sort((a, b) => b.visits - a.visits) : [],
     bots: bots?.bots ?? [],
     botsToday: bots?.today ?? [],
-    mcp: { calls: mcp?.calls ?? 0, prevCalls: mcp?.prevCalls ?? 0, today: mcp?.today ?? 0, top: mcp?.top ?? [], clicks: sum(origins.filter((o) => AI_SOURCES.includes(o.source)).map((o) => o.clicks)) },
+    mcp: { calls: mcp?.calls ?? 0, prevCalls: mcp?.prevCalls ?? 0, today: mcp?.today ?? 0, top: mcp?.top ?? [], clicks: sum(origins.filter((o) => AI_SOURCES.includes(o.key)).map((o) => o.clicks)) },
   };
 }

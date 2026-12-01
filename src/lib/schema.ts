@@ -375,6 +375,10 @@ CREATE TABLE IF NOT EXISTS commissions (
 );
 CREATE INDEX IF NOT EXISTS commissions_at_idx ON commissions(at);
 ALTER TABLE commissions ENABLE ROW LEVEL SECURITY;
+-- how the reader reached CuponLab before the click (src/lib/channel.ts: google, bing, chatgpt, directo, redes…), on the
+-- click and on the sale it led to (read back from the clickref); '' = unknown (older rows, reloads, client pages)
+ALTER TABLE clicks ADD COLUMN IF NOT EXISTS channel text NOT NULL DEFAULT '';
+ALTER TABLE commissions ADD COLUMN IF NOT EXISTS channel text NOT NULL DEFAULT '';
 -- the last real check of a coupon (perks.ts / freshness): an editor ticking «Comprobado hoy» or verifying it, or the
 -- network sync finding the offer still in the network's feed; NULL = never checked since the column arrived
 ALTER TABLE coupons ADD COLUMN IF NOT EXISTS checked_at timestamptz;

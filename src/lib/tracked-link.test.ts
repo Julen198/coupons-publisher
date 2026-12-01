@@ -149,6 +149,28 @@ test("clickrefFor closes with the click's origin, which the shortening never cut
   assert.ok(long.startsWith("el-periodico") && long.endsWith("-123456-widget"), long);
 });
 
+test("clickrefFor adds the arrival channel after the origin, never on its own", () => {
+  assert.equal(clickrefFor("cuponlab", "aosom", 1322, "awin", "tienda", "google"), "cuponlab-aosom-1322-tienda-google");
+  assert.equal(clickrefFor("cuponlab", "aosom", 1322, "awin", "", "google"), "cuponlab-aosom-1322"); // never a channel without an origin
+  assert.equal(clickrefFor("cuponlab", "aosom", 1322, "awin", "tienda", "no-valid"), "cuponlab-aosom-1322-tienda");
+  const long = clickrefFor("el-periodico-de-catalunya-digital", "tienda-con-un-nombre-larguisimo-de-verdad", 123456, "awin", "widget", "perplexity");
+  assert.ok(long.length <= 50, long);
+  assert.ok(long.endsWith("-123456-widget-perplexity"), long);
+  // the client gives way down to 12 characters to keep both
+  assert.equal(clickrefFor("a".repeat(30), "b", 123456789012, "awin", "telegram", "perplexity"), `${"a".repeat(17)}-123456789012-telegram-perplexity`);
+});
+
+test("the channel goes as clickref3 on Awin and at the end of other networks' sub-id", () => {
+  const awin = url(trackedLinkOf({ id: 880, target_url: "https://www.elcorteingles.es/x", publisher_id: "222222" }, awinStore(), site, "tienda", "bing"));
+  assert.equal(awin.searchParams.get("clickref"), "cuponlab-el-corte-ingles-880-tienda-bing");
+  assert.equal(awin.searchParams.get("clickref2"), "tienda");
+  assert.equal(awin.searchParams.get("clickref3"), "bing");
+  const noChannel = url(trackedLinkOf({ id: 880, target_url: "https://www.elcorteingles.es/x", publisher_id: "222222" }, awinStore(), site, "tienda"));
+  assert.equal(noChannel.searchParams.get("clickref3"), null);
+  const wg: LinkStore = { slug: "shop", network: "webgains", merchant_id: "2", website: "https://shop.es", tracking_url: "https://track.webgains.com/click.html?wgcampaignid=1&wgprogramid=2&clickref={ref}&wgtarget={url}" };
+  assert.equal(url(trackedLinkOf({ id: 9, target_url: "https://shop.es/a" }, wg, site, "chollo", "directo")).searchParams.get("clickref"), "cuponlab-shop-9-chollo-directo");
+});
+
 test("the origin goes on the clickref of every network and as clickref2 on Awin", () => {
   const awin = url(trackedLinkOf({ id: 880, target_url: "https://www.elcorteingles.es/x", publisher_id: "222222" }, awinStore(), site, "tienda"));
   assert.equal(awin.searchParams.get("clickref"), "cuponlab-el-corte-ingles-880-tienda");

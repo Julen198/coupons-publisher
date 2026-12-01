@@ -7,7 +7,7 @@ import { longDate, madridToday, siteUrl } from "@/lib/site-text";
 import { isTracked, trackedLinkOf } from "@/lib/tracked-link";
 import { SITE_CLIENT_SLUG, accountsFor, clientLinks } from "@/lib/link-accounts";
 import { recordClick } from "@/lib/clicks";
-import { clickSource, countsAsReader, isBot, refPath, uaHash, type ClickKind } from "@/lib/click-signals";
+import { clickChannel, clickSource, countsAsReader, isBot, refPath, uaHash, type ClickKind } from "@/lib/click-signals";
 
 type Target = { client: Client; coupon: Coupon; store: Store };
 
@@ -32,11 +32,11 @@ async function load(ctx: RouteContext<"/go/[client]/[coupon]">): Promise<Target 
 }
 
 // Never block the reader over a lost count
-async function count(t: Target, kind: ClickKind, req: Request, ref: string, source: string) {
+async function count(t: Target, kind: ClickKind, req: Request, ref: string, source: string, channel: string) {
   const ua = req.headers.get("user-agent");
   if (isBot(ua) || !countsAsReader(kind, req.headers.get("referer"), source)) return;
   try {
-    await recordClick({ clientId: t.client.id, storeId: t.store.id, couponId: t.coupon.id, kind, ref, source, uaHash: uaHash(ua ?? "", madridToday().iso) });
+    await recordClick({ clientId: t.client.id, storeId: t.store.id, couponId: t.coupon.id, kind, ref, source, channel, uaHash: uaHash(ua ?? "", madridToday().iso) });
   } catch (e) {
     console.error("click insert failed", e);
   }
@@ -79,14 +79,17 @@ export async function GET(req: Request, ctx: RouteContext<"/go/[client]/[coupon]
     const { client, coupon, store } = target;
     const ref = refPath(req.headers.get("referer"), siteUrl());
     // where the click was made: the link's ?o=, else what the page it came from says (see clickSource)
-    const source = clickSource(new URL(req.url).searchParams.get("o"), ref);
-    const link = trackedLinkOf(coupon, store, accountsFor(await clientLinks(client), store), source);
+    const params = new URL(req.url).searchParams;
+    const source = clickSource(params.get("o"), ref);
+    // how the reader reached CuponLab: the site's pages tag their /go links with ?c= (see channel-tag.tsx)
+    const channel = clickChannel(params.get("c"), source);
+    const link = trackedLinkOf(coupon, store, accountsFor(await clientLinks(client), store), source, channel);
     if (isTracked(link)) {
-      await count(target, "go", req, ref, source);
+      await count(target, "go", req, ref, source, channel);
       return toStore(target, link.url);
     }
     console.warn("untracked click", { client: client.slug, coupon: coupon.id, store: store.slug, problem: link.problem });
-    await count(target, "untracked", req, ref, source);
+    await count(target, "untracked", req, ref, source, channel);
     return toStore(target, untrackedUrl(coupon, store));
   } catch (e) {
     console.error("go redirect failed", e);
@@ -94,14 +97,17 @@ export async function GET(req: Request, ctx: RouteContext<"/go/[client]/[coupon]
   }
 }
 
-// "Copiar código" (navigator.sendBeacon): counts a copy, body = the page path it was copied on, ?o= its origin. Always 204, so the
+// "Copiar código" (navigator.sendBeacon): counts a copy, body = the page path it was copied on, ?o= its origin, ?c= the
+// reader's arrival channel. Always 204, so the
 // page never waits on or reacts to it.
 export async function POST(req: Request, ctx: RouteContext<"/go/[client]/[coupon]">) {
   try {
     const target = await load(ctx);
     if (target) {
       const ref = refPath((await req.text()).slice(0, 300));
-      await count(target, "copy", req, ref, clickSource(new URL(req.url).searchParams.get("o"), ref));
+      const params = new URL(req.url).searchParams;
+      const source = clickSource(params.get("o"), ref);
+      await count(target, "copy", req, ref, source, clickChannel(params.get("c"), source));
     }
   } catch (e) {
     console.error("copy beacon failed", e);

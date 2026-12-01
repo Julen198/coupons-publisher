@@ -4,7 +4,10 @@ import { io } from "next/cache";
 import { cardCls, PageHeader } from "@/app/ui";
 import { canEdit, requireUser } from "@/lib/auth";
 import { SOURCE_LABEL } from "@/lib/click-signals";
-import { loadStats, rangeLabel, rangeOf, STATS_RANGES, type SourceState, type Stats, type Totals } from "@/lib/stats";
+import { CHANNEL_LABEL } from "@/lib/channel";
+import type { SaleRow } from "@/lib/commissions";
+import { SITE_CLIENT_SLUG } from "@/lib/link-accounts";
+import { loadStats, rangeLabel, rangeOf, STATS_RANGES, type OriginRow, type SourceState, type Stats, type Totals } from "@/lib/stats";
 import { ClicksTab } from "./clicks-tab";
 import { QueriesTable } from "./queries-table";
 import { Assistants, Bots, CopilotLink, Engines, Mcp } from "./ai-sections";
@@ -141,6 +144,101 @@ function Tabs({ tab, general }: { tab: "general" | "clics"; general: boolean }) 
   );
 }
 
+// Clicks to stores, Awin sales and commission per origin or arrival channel; the bar is the clicks, relative to the top row
+function OriginTable({ id, title, note, rows, labels, awin }: { id: string; title: string; note: string; rows: OriginRow[]; labels: Record<string, string>; awin: boolean }) {
+  const top = Math.max(1, ...rows.map((r) => r.clicks));
+  const th = "px-3 py-2 font-medium";
+  return (
+    <section aria-labelledby={id} className="min-w-0 flex-[1_1_420px] overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+      <div className="border-b border-neutral-200 px-5 py-3 dark:border-neutral-800">
+        <h2 id={id} className="font-semibold">{title}</h2>
+        <p className="text-xs text-neutral-500">{note}</p>
+      </div>
+      {rows.length === 0 ? (
+        <p className="px-5 py-6 text-sm text-neutral-500">Sin clics ni ventas en este periodo.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-neutral-50 text-left text-xs text-neutral-500 dark:bg-neutral-900">
+              <tr><th className={`${th} pl-5`}>{title.startsWith("Por canal") ? "Canal" : "Origen"}</th><th className={th}>Clics</th><th className={`${th} text-right`}>Ventas</th><th className={`${th} pr-5 text-right`}>Comisión</th></tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+              {rows.map((r) => (
+                <tr key={r.key}>
+                  <th scope="row" className="px-3 py-2.5 pl-5 text-left font-medium whitespace-nowrap">{labels[r.key] ?? r.key}</th>
+                  <td className="w-full px-3 py-2.5">
+                    <span className="flex items-center gap-3">
+                      <span className="h-2 min-w-12 flex-1 rounded-full bg-neutral-100 dark:bg-neutral-800"><span className="block h-2 rounded-full bg-orange-700 dark:bg-orange-400" style={{ width: `${(r.clicks / top) * 100}%` }} /></span>
+                      <span className="w-12 text-right tabular-nums">{n(r.clicks)}</span>
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 text-right tabular-nums">{awin ? n(r.sales) : "—"}</td>
+                  <td className="px-3 py-2.5 pr-5 text-right font-semibold tabular-nums whitespace-nowrap">{awin && r.earned ? eur(r.earned) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+const STATUS_LABEL: Record<string, string> = { pending: "Pendiente", approved: "Aprobada", declined: "Rechazada", deleted: "Borrada", bonus: "Bonus" };
+const money = (v: number, currency: string) => v.toLocaleString("es-ES", { style: "currency", currency: /^[A-Z]{3}$/.test(currency) ? currency : "EUR" });
+const saleTime = (d: Date) => new Date(d).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" });
+
+// Every sale of the period, newest first: what was clicked, where and how the reader arrived, and what it earned
+function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
+  const th = "px-3 py-2 font-medium whitespace-nowrap";
+  const td = "px-3 py-2.5 align-top";
+  return (
+    <section aria-labelledby="sales" className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+      <div className="border-b border-neutral-200 px-5 py-3 dark:border-neutral-800">
+        <h2 id="sales" className="font-semibold">Ventas una a una</h2>
+        <p className="text-xs text-neutral-500">
+          Cada venta de Awin del periodo con el cupón en el que se hizo clic (Awin no dice qué producto se compró), dónde se pulsó y cómo llegó el lector.
+          Las rechazadas salen tachadas y no cuentan en la comisión.
+        </p>
+      </div>
+      {!awin ? (
+        <p className="px-5 py-6 text-sm text-neutral-500">Sin cuenta de Awin conectada.</p>
+      ) : sales.length === 0 ? (
+        <p className="px-5 py-6 text-sm text-neutral-500">Sin ventas en este periodo.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-neutral-50 text-left text-xs text-neutral-500 dark:bg-neutral-900">
+              <tr>
+                <th className={`${th} pl-5`}>Fecha</th><th className={th}>Tienda</th><th className={th}>Cupón</th><th className={th}>Origen</th><th className={th}>Canal</th>
+                <th className={`${th} text-right`}>Compra</th><th className={`${th} text-right`}>Comisión</th><th className={`${th} pr-5`}>Estado</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+              {sales.map((r) => {
+                const out = r.status === "declined" || r.status === "deleted";
+                return (
+                  <tr key={r.id} className={out ? "text-neutral-400 line-through" : undefined}>
+                    <td className={`${td} pl-5 whitespace-nowrap tabular-nums`}>{saleTime(r.at)}</td>
+                    <td className={`${td} whitespace-nowrap`}>{r.storeSlug ? <Link href={`/panel/stores/${r.storeSlug}`} className="hover:underline">{r.store}</Link> : "—"}{r.client && r.client !== SITE_CLIENT_SLUG ? <span className="block text-xs text-neutral-500">{r.client}</span> : null}</td>
+                    <td className={`${td} min-w-56`}>{r.coupon || (r.couponId ? `Cupón ${r.couponId}` : "—")}{r.code ? <span className="block text-xs text-neutral-500">Código {r.code}</span> : null}</td>
+                    <td className={`${td} whitespace-nowrap`}>{SOURCE_LABEL[r.source] ?? r.source}</td>
+                    <td className={`${td} whitespace-nowrap`}>{CHANNEL_LABEL[r.channel] ?? r.channel}</td>
+                    <td className={`${td} text-right whitespace-nowrap tabular-nums`}>{r.saleAmount ? money(r.saleAmount, r.currency) : "—"}</td>
+                    <td className={`${td} text-right font-semibold whitespace-nowrap tabular-nums`}>{money(r.amount, r.currency)}</td>
+                    <td className={`${td} pr-5 whitespace-nowrap`}>{STATUS_LABEL[r.status] ?? r.status}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {sales.length >= 200 && <p className="px-5 py-3 text-xs text-neutral-500">Se muestran las 200 más recientes.</p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default async function StatsPage({ searchParams }: PageProps<"/panel/estadisticas">) {
   const user = await requireUser();
   await io();
@@ -157,7 +255,6 @@ export default async function StatsPage({ searchParams }: PageProps<"/panel/esta
   }
   const days = rangeOf(sp.dias);
   const s = await loadStats(days);
-  const topOrigin = Math.max(1, ...s.origins.map((o) => o.clicks));
 
   return (
     <div className="space-y-6">
@@ -204,29 +301,29 @@ export default async function StatsPage({ searchParams }: PageProps<"/panel/esta
         <Funnel cur={s.cur} awin={s.sources.awin.ok} />
       </section>
 
-      <div className="flex flex-wrap items-start gap-6">
-        <section className={`${cardCls} min-w-0 flex-[2_1_460px] space-y-4`} aria-labelledby="daily">
-          <div className="flex flex-wrap items-center gap-4">
-            <h2 id="daily" className="font-semibold">Visitas y clics a tiendas por día</h2>
-            <Legend a={VISITS} b={CLICKS} aNote=" (GA4)" />
-          </div>
-          <DailyChart daily={s.daily} />
-        </section>
-        <section aria-labelledby="origin" className="min-w-0 flex-[1_1_320px] overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
-          <div className="border-b border-neutral-200 px-5 py-3 dark:border-neutral-800">
-            <h2 id="origin" className="font-semibold">Clics a tiendas por origen</h2>
-            <p className="text-xs text-neutral-500">El mismo origen va al final del clickref en las redes</p>
-          </div>
-          {s.origins.length === 0 && <p className="px-5 py-6 text-sm text-neutral-500">Sin clics en este periodo.</p>}
-          {s.origins.map((o) => (
-            <div key={o.source} className="grid grid-cols-[150px_1fr_56px] items-center gap-3 border-t border-neutral-100 px-5 py-2.5 text-sm first:border-t-0 dark:border-neutral-800">
-              <span className="font-medium">{SOURCE_LABEL[o.source] ?? o.source}</span>
-              <span className="h-2 rounded-full bg-neutral-100 dark:bg-neutral-800"><span className="block h-2 rounded-full bg-orange-700 dark:bg-orange-400" style={{ width: `${(o.clicks / topOrigin) * 100}%` }} /></span>
-              <span className="text-right tabular-nums">{n(o.clicks)}</span>
-            </div>
-          ))}
-        </section>
-      </div>
+      <section className={`${cardCls} space-y-4`} aria-labelledby="daily">
+        <div className="flex flex-wrap items-center gap-4">
+          <h2 id="daily" className="font-semibold">Visitas y clics a tiendas por día</h2>
+          <Legend a={VISITS} b={CLICKS} aNote=" (GA4)" />
+        </div>
+        <DailyChart daily={s.daily} />
+      </section>
+
+      <section aria-labelledby="sales-origin" className="space-y-3">
+        <div>
+          <h2 id="sales-origin" className="text-lg font-bold">De dónde vienen los clics y las ventas</h2>
+          <p className="text-sm text-neutral-500">
+            El canal es cómo llegó el lector a CuponLab (Google, Bing, ChatGPT…); el origen, dónde hizo clic dentro de CuponLab o desde qué asistente vía MCP.
+            Los dos van al final del clickref en todas las redes. Las ventas y la comisión son solo las de Awin por ahora.
+            «Sin canal» son los clics y ventas de antes de medir el canal, recargas de página y las páginas de los medios.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-start gap-6">
+          <OriginTable id="by-channel" title="Por canal de llegada" note="Clics a tiendas y ventas según por dónde entró el lector" rows={s.channels} labels={CHANNEL_LABEL} awin={s.sources.awin.ok} />
+          <OriginTable id="by-origin" title="Por origen del clic" note="Clics a tiendas y ventas según dónde se pulsó el botón" rows={s.origins} labels={SOURCE_LABEL} awin={s.sources.awin.ok} />
+        </div>
+        <SalesTable sales={s.sales} awin={s.sources.awin.ok} />
+      </section>
 
       <section aria-labelledby="engines" className="space-y-4">
         <div className="flex flex-wrap items-baseline gap-3">
