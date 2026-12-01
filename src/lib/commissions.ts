@@ -8,6 +8,7 @@ import { bearer } from "./networks/awin.ts";
 import { getJson, type Credentials } from "./networks/types.ts";
 import { awinWindows, parseAwinTransactions, type CommissionRow } from "./commissions-parse.ts";
 import { channelColumns } from "./tracking-columns.ts";
+import { channelOrSource } from "./channel.ts";
 
 const API = "https://api.awin.com";
 // Commissions move from pending to approved or declined for weeks after the sale: re-read this far back each run
@@ -89,7 +90,7 @@ export async function commissionsBetween(start: string, end: string): Promise<Co
       t.sales++;
       if (r.store_id) t.byStore.set(r.store_id, (t.byStore.get(r.store_id) ?? 0) + r.amount);
       add(t.bySource, r.source, r.amount);
-      add(t.byChannel, r.channel, r.amount);
+      add(t.byChannel, channelOrSource(r.channel, r.source), r.amount);
       return t;
     }, empty());
   } catch (e) {
@@ -113,7 +114,7 @@ export interface SaleRow {
 // 30 days before it (the clickref names the coupon and origin, not the click itself); its page is where the sale started.
 export async function salesBetween(start: string, end: string, limit = 200): Promise<SaleRow[]> {
   try {
-    return await channelColumns.run((withChannel) => {
+    const rows = await channelColumns.run((withChannel) => {
       const s = sql();
       return s<SaleRow[]>`
         SELECT m.id, m.at, m.client_slug AS client, coalesce(st.name, '') AS store, coalesce(st.slug, '') AS "storeSlug",
@@ -130,6 +131,7 @@ export async function salesBetween(start: string, end: string, limit = 200): Pro
         WHERE (m.at AT TIME ZONE 'Europe/Madrid')::date BETWEEN ${start}::date AND ${end}::date
         ORDER BY m.at DESC LIMIT ${limit}`;
     });
+    return rows.map((r) => ({ ...r, channel: channelOrSource(r.channel, r.source) }));
   } catch (e) {
     console.error("sales read failed", e);
     return [];
