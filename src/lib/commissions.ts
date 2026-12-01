@@ -99,13 +99,18 @@ export async function commissionsBetween(start: string, end: string): Promise<Co
 }
 
 // One sale for the stats' sales list: when, which store and coupon (what the reader clicked: Awin's transactions don't
-// say which product was bought), where the click was made, how the reader reached CuponLab, and the money
+// say which product was bought), the page the click was made on and where it sent the reader, where the click was made,
+// how the reader reached CuponLab, and the money
 export interface SaleRow {
   id: string; at: Date; client: string; store: string; storeSlug: string; couponId: number | null; coupon: string; code: string;
+  page: string; // clicks.ref of the click behind the sale: a path on CuponLab ("/chollos/…"), "ext:<host>" or "" (unknown)
+  destination: string; // the coupon's page in the store (coupons.target_url)
   source: string; channel: string; saleAmount: number; amount: number; currency: string; status: string;
 }
 
-// The period's sales, newest first (at most `limit`), declined ones included so the list matches the network's
+// The period's sales, newest first (at most `limit`), declined ones included so the list matches the network's.
+// The click behind a sale is the last click to a store on that coupon, by that client and from the same origin, in the
+// 30 days before it (the clickref names the coupon and origin, not the click itself); its page is where the sale started.
 export async function salesBetween(start: string, end: string, limit = 200): Promise<SaleRow[]> {
   try {
     return await channelColumns.run((withChannel) => {
@@ -114,8 +119,14 @@ export async function salesBetween(start: string, end: string, limit = 200): Pro
         SELECT m.id, m.at, m.client_slug AS client, coalesce(st.name, '') AS store, coalesce(st.slug, '') AS "storeSlug",
           m.coupon_id AS "couponId", coalesce(c.title, '') AS coupon, coalesce(c.code, '') AS code, m.source,
           ${withChannel ? s`m.channel` : s`''::text`} AS channel, m.sale_amount::float AS "saleAmount", m.amount::float AS amount,
-          m.currency, m.status
+          m.currency, m.status, coalesce(k.ref, '') AS page, coalesce(c.target_url, '') AS destination
         FROM commissions m LEFT JOIN stores st ON st.id = m.store_id LEFT JOIN coupons c ON c.id = m.coupon_id
+        LEFT JOIN clients cl ON cl.slug = m.client_slug
+        LEFT JOIN LATERAL (
+          SELECT k.ref FROM clicks k
+          WHERE k.coupon_id = m.coupon_id AND k.client_id = cl.id AND k.kind <> 'copy' AND (m.source = '' OR k.source = m.source)
+            AND k.at <= m.at AND k.at > m.at - interval '30 days'
+          ORDER BY k.at DESC LIMIT 1) k ON true
         WHERE (m.at AT TIME ZONE 'Europe/Madrid')::date BETWEEN ${start}::date AND ${end}::date
         ORDER BY m.at DESC LIMIT ${limit}`;
     });
