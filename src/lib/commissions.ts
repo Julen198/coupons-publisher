@@ -7,6 +7,7 @@ import { awinPublisherOf } from "./link-accounts";
 import { bearer } from "./networks/awin.ts";
 import { getJson, type Credentials } from "./networks/types.ts";
 import { awinWindows, parseAwinTransactions, type CommissionRow } from "./commissions-parse.ts";
+import { channelColumns } from "./tracking-columns.ts";
 
 const API = "https://api.awin.com";
 // Commissions move from pending to approved or declined for weeks after the sale: re-read this far back each run
@@ -14,15 +15,19 @@ const LOOKBACK_DAYS = 90;
 
 export interface CommissionSync { accounts: number; ours: number; errors: string[] }
 
+// Until commissions.channel exists (sql/canal-de-llegada.sql), rows go in without their channel
 async function upsert(rows: CommissionRow[]) {
   for (const r of rows) {
-    await sql()`
-      INSERT INTO commissions (id, network, publisher_id, merchant_id, store_id, client_slug, coupon_id, source, clickref, amount, currency, sale_amount, status, at)
-      VALUES (${r.id}, ${r.network}, ${r.publisherId}, ${r.merchantId},
-        (SELECT id FROM stores WHERE network = 'awin' AND merchant_id = ${r.merchantId} LIMIT 1),
-        ${r.client}, ${r.couponId}, ${r.source}, ${r.clickref}, ${r.amount}, ${r.currency}, ${r.saleAmount}, ${r.status}, ${r.at}::timestamp AT TIME ZONE 'Europe/Madrid')
-      ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, amount = EXCLUDED.amount, sale_amount = EXCLUDED.sale_amount,
-        store_id = coalesce(commissions.store_id, EXCLUDED.store_id), synced_at = now()`;
+    await channelColumns.run(async (withChannel) => {
+      const s = sql();
+      await s`
+        INSERT INTO commissions (id, network, publisher_id, merchant_id, store_id, client_slug, coupon_id, source, ${withChannel ? s`channel,` : s``} clickref, amount, currency, sale_amount, status, at)
+        VALUES (${r.id}, ${r.network}, ${r.publisherId}, ${r.merchantId},
+          (SELECT id FROM stores WHERE network = 'awin' AND merchant_id = ${r.merchantId} LIMIT 1),
+          ${r.client}, ${r.couponId}, ${r.source}, ${withChannel ? s`${r.channel},` : s``} ${r.clickref}, ${r.amount}, ${r.currency}, ${r.saleAmount}, ${r.status}, ${r.at}::timestamp AT TIME ZONE 'Europe/Madrid')
+        ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, amount = EXCLUDED.amount, sale_amount = EXCLUDED.sale_amount,
+          store_id = coalesce(commissions.store_id, EXCLUDED.store_id), ${withChannel ? s`channel = EXCLUDED.channel,` : s``} synced_at = now()`;
+    });
   }
 }
 
@@ -56,25 +61,39 @@ export async function syncCommissions(): Promise<CommissionSync> {
   return out;
 }
 
-export interface CommissionTotals { earned: number; approved: number; sales: number; byStore: Map<number, number>; bySource: Map<string, number> }
+export interface Money { earned: number; sales: number }
+export interface CommissionTotals {
+  earned: number; approved: number; sales: number; byStore: Map<number, number>;
+  bySource: Map<string, Money>; // where on CuponLab the sale's click was made (clickref's source; "" = unknown)
+  byChannel: Map<string, Money>; // how that reader reached CuponLab (clickref's channel; "" = unknown, older sales)
+}
+
+const add = (m: Map<string, Money>, key: string, amount: number) => {
+  const cur = m.get(key) ?? { earned: 0, sales: 0 };
+  m.set(key, { earned: cur.earned + amount, sales: cur.sales + 1 });
+};
 
 // Commissions of sales made between two Madrid days: pending + approved count as earned (declined and deleted don't)
 export async function commissionsBetween(start: string, end: string): Promise<CommissionTotals> {
-  const empty: CommissionTotals = { earned: 0, approved: 0, sales: 0, byStore: new Map(), bySource: new Map() };
+  const empty = (): CommissionTotals => ({ earned: 0, approved: 0, sales: 0, byStore: new Map(), bySource: new Map(), byChannel: new Map() });
   try {
-    const rows = await sql()<{ store_id: number | null; source: string; status: string; amount: number }[]>`
-      SELECT store_id, source, status, amount::float AS amount FROM commissions
-      WHERE status IN ('pending', 'approved') AND (at AT TIME ZONE 'Europe/Madrid')::date BETWEEN ${start}::date AND ${end}::date`;
+    const rows = await channelColumns.run((withChannel) => {
+      const s = sql();
+      return s<{ store_id: number | null; source: string; channel: string; status: string; amount: number }[]>`
+        SELECT store_id, source, ${withChannel ? s`channel` : s`''::text AS channel`}, status, amount::float AS amount FROM commissions
+        WHERE status IN ('pending', 'approved') AND (at AT TIME ZONE 'Europe/Madrid')::date BETWEEN ${start}::date AND ${end}::date`;
+    });
     return rows.reduce((t, r) => {
       t.earned += r.amount;
       if (r.status === "approved") t.approved += r.amount;
       t.sales++;
       if (r.store_id) t.byStore.set(r.store_id, (t.byStore.get(r.store_id) ?? 0) + r.amount);
-      t.bySource.set(r.source, (t.bySource.get(r.source) ?? 0) + r.amount);
+      add(t.bySource, r.source, r.amount);
+      add(t.byChannel, r.channel, r.amount);
       return t;
-    }, empty);
+    }, empty());
   } catch (e) {
     console.error("commissions read failed", e); // before db:setup: stats show no commissions instead of failing
-    return empty;
+    return empty();
   }
 }

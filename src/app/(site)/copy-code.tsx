@@ -4,6 +4,7 @@ import { useState } from "react";
 import { copiedMessage } from "@/lib/site-text";
 import { showToast } from "./toast";
 import { trackEvent } from "./analytics";
+import { withChannel } from "./channel-tag";
 
 // The toast and «Copiado» don't wait for the clipboard: a refused or slow copy (old browser, insecure origin) leaves the code visible and selectable.
 // beacon = the coupon's /go address: a copy is counted there (kind copy) with navigator.sendBeacon, fire and forget, so
@@ -14,7 +15,7 @@ function copyToClipboard(code: string, beacon?: string) {
   trackEvent("copy_code");
   if (beacon) {
     try {
-      navigator.sendBeacon?.(beacon, window.location.pathname);
+      navigator.sendBeacon?.(withChannel(beacon), window.location.pathname);
     } catch {
       // the count is best effort; the reader already has the code
     }

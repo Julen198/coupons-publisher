@@ -4,7 +4,7 @@ import { discountBadge } from "./discount.ts";
 // when either side is missing an ID, so pages still work before Awin is set up.
 export function affiliateUrl(
   targetUrl: string,
-  opts: { affiliateId: string; merchantId: string; clickref: string; clickref2?: string },
+  opts: { affiliateId: string; merchantId: string; clickref: string; clickref2?: string; clickref3?: string },
 ) {
   if (!opts.affiliateId || !opts.merchantId) return targetUrl;
   const params = new URLSearchParams({
@@ -13,6 +13,8 @@ export function affiliateUrl(
     clickref: opts.clickref,
     // the click's origin on its own, so Awin's reports can group by it (clickref still ends with it)
     ...(opts.clickref2 ? { clickref2: opts.clickref2 } : {}),
+    // and the reader's arrival channel (google, bing, chatgpt, directo…: see channel.ts)
+    ...(opts.clickref3 ? { clickref3: opts.clickref3 } : {}),
     ued: targetUrl,
   });
   return `https://www.awin1.com/cread.php?${params}`;

@@ -4,6 +4,7 @@ import { clickStats, type ClickRow } from "@/lib/clicks";
 import { onlyVisible, visibleClientIds, type User } from "@/lib/auth";
 import { listClients } from "@/lib/db";
 import { SOURCE_LABEL } from "@/lib/click-signals";
+import { CHANNEL_LABEL } from "@/lib/channel";
 import { btnSecondaryCls, cardCls, ClearFilters } from "@/app/ui";
 import { DailyChart } from "./daily-chart";
 
@@ -51,6 +52,8 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
   const filters = { tab: "clics", ...(client && { client: client.slug }) };
   // origins with a label of their own ("Ficha de chollo"); a campaign's own word (?o=seo, utm_source=newsletter) as written
   const bySource: ClickRow[] = stats.bySource.map((r, i) => ({ id: i, slug: r.source, name: SOURCE_LABEL[r.source] ?? r.source, clicks: r.clicks }));
+  // how the readers reached CuponLab (Google, Bing, ChatGPT…), see src/lib/channel.ts
+  const byChannel: ClickRow[] = stats.byChannel.map((r, i) => ({ id: i, slug: r.channel, name: CHANNEL_LABEL[r.channel] ?? r.channel, clicks: r.clicks }));
 
   const kpis = [
     { label: `Clics (${days} días)`, value: stats.total.toLocaleString("es-ES"), note: client ? client.name : "Todos los medios" },
@@ -127,6 +130,7 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
         {!client && <BreakdownTable title="Por medio" rows={stats.byClient} hrefFor={(r) => `/panel/estadisticas?tab=clics&days=${days}&client=${r.slug}`} />}
         <BreakdownTable title="Por tienda" rows={stats.byStore} hrefFor={(r) => `/panel/stores/${r.slug}`} />
         <BreakdownTable title="Por origen" rows={bySource} />
+        <BreakdownTable title="Por canal de llegada" rows={byChannel} />
       </div>
 
       <section aria-labelledby="top" className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">

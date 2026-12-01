@@ -1,11 +1,12 @@
 import { io } from "next/cache";
 import { sql } from "./db";
-import { clickColumns, clickSourceColumn } from "./tracking-columns.ts";
+import { channelColumns, clickColumns, clickSourceColumn } from "./tracking-columns.ts";
 import { anonReportsTable, anonVotesTable } from "./anon-votes.ts";
 import { CLICK_RETENTION_DAYS, DEDUPE_SECONDS, retentionDays, type ClickKind } from "./click-signals.ts";
 
 export interface ClickRow { id: number; name: string; slug: string; clicks: number }
 export interface SourceClickRow { source: string; clicks: number }
+export interface ChannelClickRow { channel: string; clicks: number }
 export interface CouponClickRow { id: number; title: string; code: string; store_name: string; clicks: number }
 
 export interface ClickStats {
@@ -16,6 +17,7 @@ export interface ClickStats {
   byClient: ClickRow[];
   byStore: ClickRow[];
   bySource: SourceClickRow[]; // where the clicks were made (clicks.source; "" = unknown); empty until the column exists
+  byChannel: ChannelClickRow[]; // how the readers reached CuponLab (clicks.channel; "" = unknown); empty until the column exists
   topCoupons: CouponClickRow[];
 }
 
@@ -53,14 +55,14 @@ export async function forgetAnonVoteIps(): Promise<number> {
   return votes + reports;
 }
 
-export interface ClickEvent { clientId: number; storeId: number; couponId: number; kind: ClickKind; ref: string; source: string; uaHash: string }
+export interface ClickEvent { clientId: number; storeId: number; couponId: number; kind: ClickKind; ref: string; source: string; channel: string; uaHash: string }
 
 // One click row, unless the same browser (ua hash) already counted this coupon and kind in the last DEDUPE_SECONDS.
 // Until the migration adds kind/ref/ua_hash, the old row (who, which store and coupon) without dedupe; copies and
 // untracked clicks are not recorded then (they would read as tracked clicks).
-// Until clicks.source exists, the row goes in without its origin.
+// Until clicks.source exists, the row goes in without its origin; until clicks.channel exists, without its channel.
 export async function recordClick(e: ClickEvent): Promise<"recorded" | "duplicate" | "skipped"> {
-  return clickSourceColumn.run((withSource) => clickColumns.run(async (present) => {
+  return channelColumns.run((withChannel) => clickSourceColumn.run((withSource) => clickColumns.run(async (present) => {
     if (!present) {
       if (e.kind !== "go") return "skipped";
       await sql()`INSERT INTO clicks (client_id, store_id, coupon_id) VALUES (${e.clientId}, ${e.storeId}, ${e.couponId})`;
@@ -68,26 +70,27 @@ export async function recordClick(e: ClickEvent): Promise<"recorded" | "duplicat
     }
     const s = sql();
     const rows = await s`
-      INSERT INTO clicks (client_id, store_id, coupon_id, kind, ref, ua_hash ${withSource ? s`, source` : s``})
+      INSERT INTO clicks (client_id, store_id, coupon_id, kind, ref, ua_hash ${withSource ? s`, source` : s``} ${withSource && withChannel ? s`, channel` : s``})
       SELECT ${e.clientId}::int, ${e.storeId}::int, ${e.couponId}::int, ${e.kind}::text, ${e.ref}::text, ${e.uaHash}::text
-        ${withSource ? s`, ${e.source}::text` : s``}
+        ${withSource ? s`, ${e.source}::text` : s``} ${withSource && withChannel ? s`, ${e.channel}::text` : s``}
       WHERE NOT EXISTS (
         SELECT 1 FROM clicks WHERE coupon_id = ${e.couponId}::int AND ua_hash = ${e.uaHash}::text AND kind = ${e.kind}::text
           AND at > now() - ${DEDUPE_SECONDS} * interval '1 second')
       RETURNING id`;
     return rows.length ? "recorded" : "duplicate";
-  }));
+  })));
 }
 
 // Click stats for the last `days` full days + today, optionally for one client.
 // `allowed` = client ids the viewer may see (null = all). Days are Madrid calendar days.
 export async function clickStats(days: number, clientId?: number, allowed: number[] | null = null): Promise<ClickStats> {
   await io();
-  const [stats, bySource] = await Promise.all([
+  const [stats, bySource, byChannel] = await Promise.all([
     clickColumns.run((present) => statsQuery(present, days, clientId, allowed)),
     clickSourceColumn.run((present) => (present ? sourceQuery(days, clientId, allowed) : Promise.resolve([]))),
+    channelColumns.run((present) => (present ? channelQuery(days, clientId, allowed) : Promise.resolve([]))),
   ]);
-  return { ...stats, bySource };
+  return { ...stats, bySource, byChannel };
 }
 
 // The period's start (Madrid day) and the client filter, shared by the stats queries
@@ -112,7 +115,17 @@ async function sourceQuery(days: number, clientId: number | undefined, allowed: 
   return rows.map((r) => ({ source: r.source, clicks: r.clicks }));
 }
 
-async function statsQuery(present: boolean, days: number, clientId: number | undefined, allowed: number[] | null): Promise<Omit<ClickStats, "bySource">> {
+// Clicks out to a store in the period by the reader's arrival channel, most first
+async function channelQuery(days: number, clientId: number | undefined, allowed: number[] | null): Promise<ChannelClickRow[]> {
+  const { s, since, forClient } = rangeOf(days, clientId, allowed);
+  const rows = await s<ChannelClickRow[]>`
+    SELECT k.channel, count(*)::int AS clicks FROM clicks k
+    WHERE (k.at AT TIME ZONE 'Europe/Madrid') >= ${since} ${forClient} AND k.kind <> 'copy'
+    GROUP BY k.channel ORDER BY clicks DESC`;
+  return rows.map((r) => ({ channel: r.channel, clicks: r.clicks }));
+}
+
+async function statsQuery(present: boolean, days: number, clientId: number | undefined, allowed: number[] | null): Promise<Omit<ClickStats, "bySource" | "byChannel">> {
   const { s, since, forClient } = rangeOf(days, clientId, allowed);
   // clicks out to a store: copies are their own count
   const out = present ? s`AND k.kind <> 'copy'` : s``;

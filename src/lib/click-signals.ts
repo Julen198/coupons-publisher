@@ -85,6 +85,18 @@ export function clickSource(param: string | null | undefined, ref: string): stri
   return "web";
 }
 
+// The arrival channel /go stores (see src/lib/channel.ts): what the page tagged on the link (?c=), else what the link
+// itself says. A link handed out by an assistant through the MCP or posted by the Telegram bot opens /go straight from
+// there; another site linking /go is "web". Anything else without ?c= (a client's exported page, an old link, no
+// JavaScript) is "" (unknown).
+export function clickChannel(param: string | null | undefined, source: string): string {
+  const explicit = sourceParam(param);
+  if (explicit) return explicit;
+  if (ASSISTANT_SOURCES.includes(source) || source === "telegram") return source;
+  if (source === "externo") return "web";
+  return "";
+}
+
 // "/go/x/1" + "tienda" → "/go/x/1?o=tienda"; an empty or invalid source leaves the address as it is
 export function withSource(href: string, source: string): string {
   const s = sourceParam(source);

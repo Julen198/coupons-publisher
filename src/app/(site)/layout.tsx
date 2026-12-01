@@ -7,6 +7,7 @@ import { contactEmail, siteUrl } from "@/lib/site-text";
 import { EVENT_PAGES } from "@/lib/event-pages";
 import { consentDefaultsScript, gaMeasurementId, googleSiteVerification } from "@/lib/analytics";
 import { Analytics, CookieSettingsLink } from "./analytics";
+import { ChannelTag } from "./channel-tag";
 import { FooterCategories, LiveFooterCategories, LiveHeader } from "./live-header";
 import { SeoDrawer } from "./seo-panel";
 import { HeaderCategoryProvider, SiteHeader } from "./site-header";
@@ -84,6 +85,8 @@ export default function SiteLayout({ children, modal }: LayoutProps<"/">) {
       {/* the sign-in modal when /entrar is opened from inside the site */}
       <Suspense fallback={null}>{modal}</Suspense>
       <Toaster />
+      {/* tags each /go link with how the reader reached the site (Google, Bing, ChatGPT…) as it is followed */}
+      <ChannelTag />
       {gaId && (
         <>
           {/* consent defaults before gtag.js: no analytics cookies until the reader accepts */}
