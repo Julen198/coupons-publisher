@@ -2,7 +2,7 @@
 // clicks and copies (clicks table), AI bots and MCP calls (ai-stats.ts) and the automatic guides / AI costs. Each outside
 // source fails on its own: the page still shows the rest and says what is missing.
 import { sql } from "./db";
-import { commissionsBetween, type CommissionTotals, type Money } from "./commissions";
+import { commissionsBetween, salesBetween, type CommissionTotals, type Money, type SaleRow } from "./commissions";
 import { channelColumns } from "./tracking-columns.ts";
 import { guideSlugs } from "./store-guides.ts";
 import { assistantOfSource } from "./ai-traffic.ts";
@@ -34,7 +34,7 @@ export interface Stats {
   sources: { search: SourceState; ga4: SourceState; bing: SourceState; bots: SourceState; mcp: SourceState; awin: SourceState };
   approved: number; // commissions of the period already approved by the network
   cur: Totals; prev: Totals;
-  daily: DayPoint[]; origins: OriginRow[]; channels: OriginRow[]; queries: QueryRow[]; stores: StoreStat[];
+  daily: DayPoint[]; origins: OriginRow[]; channels: OriginRow[]; sales: SaleRow[]; queries: QueryRow[]; stores: StoreStat[];
   guides: { published: number; scheduled: number; next: { name: string; at: Date } | null }; aiCost: number;
   bing: { position: number | null; prevPosition: number | null; better: number }; // better: searches where Bing ranks us higher than Google
   assistants: { name: string; visits: number; prev: number }[]; bots: BotStats["bots"]; botsToday: BotStats["today"]; mcp: Omit<McpStats, "ready"> & { clicks: number };
@@ -154,7 +154,7 @@ const isClick = (kind: string) => kind === "go" || kind === "untracked";
 
 export async function loadStats(d: StatsRange): Promise<Stats> {
   const r = dateRange(d);
-  const [g, b, bots, mcp, cur, prev, stores, guides, [cost], money, prevMoney, [awin]] = await Promise.all([
+  const [g, b, bots, mcp, cur, prev, stores, guides, [cost], money, prevMoney, [awin], sales] = await Promise.all([
     googleCached(r),
     bingCached(),
     botStats(r.start, r.end, r.prevStart, r.prevEnd).catch((e) => { console.error("stats bots failed", e); return null; }),
@@ -169,6 +169,7 @@ export async function loadStats(d: StatsRange): Promise<Stats> {
     commissionsBetween(r.start, r.end),
     commissionsBetween(r.prevStart, r.prevEnd),
     sql()<{ n: number }[]>`SELECT count(*)::int AS n FROM network_accounts WHERE network = 'awin'`,
+    salesBetween(r.start, r.end),
   ]);
   const inRange = (day: string, start: string, end: string) => day >= start && day <= end;
   const bingSum = (start: string, end: string, k: "clicks" | "impressions") => (b.traffic ? sum(b.traffic.filter((x) => inRange(x.day, start, end)).map((x) => x[k])) : null);
@@ -238,7 +239,7 @@ export async function loadStats(d: StatsRange): Promise<Stats> {
     approved: money.approved,
     cur: totals(cur, g.search?.cur, g.ga4 ? sum([...g.ga4.daily.values()]) : null, money, r.start, r.end, true),
     prev: totals(prev, g.search?.prev, g.ga4 ? g.ga4.prev : null, prevMoney, r.prevStart, r.prevEnd, false),
-    daily, origins, channels, queries, stores: storeStats,
+    daily, origins, channels, sales, queries, stores: storeStats,
     guides: { published: guides.filter((x) => x.status === "published").length, scheduled: guides.filter((x) => x.status === "scheduled" || x.draft).length, next: next ? { name: next.name, at: next.publish_at } : null },
     aiCost: cost?.cost ?? 0,
     bing: { position: posOf(bingQ), prevPosition: posOf(bingPrevQ), better: bingBetter },

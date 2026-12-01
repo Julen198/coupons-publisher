@@ -97,3 +97,30 @@ export async function commissionsBetween(start: string, end: string): Promise<Co
     return empty();
   }
 }
+
+// One sale for the stats' sales list: when, which store and coupon (what the reader clicked: Awin's transactions don't
+// say which product was bought), where the click was made, how the reader reached CuponLab, and the money
+export interface SaleRow {
+  id: string; at: Date; client: string; store: string; storeSlug: string; couponId: number | null; coupon: string; code: string;
+  source: string; channel: string; saleAmount: number; amount: number; currency: string; status: string;
+}
+
+// The period's sales, newest first (at most `limit`), declined ones included so the list matches the network's
+export async function salesBetween(start: string, end: string, limit = 200): Promise<SaleRow[]> {
+  try {
+    return await channelColumns.run((withChannel) => {
+      const s = sql();
+      return s<SaleRow[]>`
+        SELECT m.id, m.at, m.client_slug AS client, coalesce(st.name, '') AS store, coalesce(st.slug, '') AS "storeSlug",
+          m.coupon_id AS "couponId", coalesce(c.title, '') AS coupon, coalesce(c.code, '') AS code, m.source,
+          ${withChannel ? s`m.channel` : s`''::text`} AS channel, m.sale_amount::float AS "saleAmount", m.amount::float AS amount,
+          m.currency, m.status
+        FROM commissions m LEFT JOIN stores st ON st.id = m.store_id LEFT JOIN coupons c ON c.id = m.coupon_id
+        WHERE (m.at AT TIME ZONE 'Europe/Madrid')::date BETWEEN ${start}::date AND ${end}::date
+        ORDER BY m.at DESC LIMIT ${limit}`;
+    });
+  } catch (e) {
+    console.error("sales read failed", e);
+    return [];
+  }
+}
