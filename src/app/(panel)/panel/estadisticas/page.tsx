@@ -188,7 +188,23 @@ const STATUS_LABEL: Record<string, string> = { pending: "Pendiente", approved: "
 const money = (v: number, currency: string) => v.toLocaleString("es-ES", { style: "currency", currency: /^[A-Z]{3}$/.test(currency) ? currency : "EUR" });
 const saleTime = (d: Date) => new Date(d).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" });
 
-// Every sale of the period, newest first: what was clicked, where and how the reader arrived, and what it earned
+// The click's page as a link: a CuponLab path opens on the site; another site's host is shown as it is
+function PageCell({ page }: { page: string }) {
+  if (!page) return <>—</>;
+  if (page.startsWith("ext:")) return <>{page.slice(4)}</>;
+  return <a href={`${siteUrl()}${page}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline dark:text-blue-400">{page}</a>;
+}
+
+// "https://www.mediamarkt.es/es/product/_tv-samsung-123.html" → "mediamarkt.es/es/product/_tv-samsung-123.html", linked
+function DestinationCell({ url }: { url: string }) {
+  if (!URL.canParse(url)) return <>—</>;
+  const u = new URL(url);
+  const label = `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}`;
+  return <a href={u.href} target="_blank" rel="noopener noreferrer" title={u.href} className="block max-w-72 truncate text-blue-700 hover:underline dark:text-blue-400">{label}</a>;
+}
+
+// Every sale of the period, newest first: what was clicked, on which page and to which store page, how the reader
+// arrived, and what it earned
 function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
   const th = "px-3 py-2 font-medium whitespace-nowrap";
   const td = "px-3 py-2.5 align-top";
@@ -197,7 +213,8 @@ function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
       <div className="border-b border-neutral-200 px-5 py-3 dark:border-neutral-800">
         <h2 id="sales" className="font-semibold">Ventas una a una</h2>
         <p className="text-xs text-neutral-500">
-          Cada venta de Awin del periodo con el cupón en el que se hizo clic (Awin no dice qué producto se compró), dónde se pulsó y cómo llegó el lector.
+          Cada venta de Awin del periodo: el cupón en el que se hizo clic (Awin no dice qué producto se compró), la página de CuponLab donde se pulsó,
+          la página de la tienda a la que llevó, dónde se pulsó y cómo llegó el lector. La página es la del último clic en ese cupón antes de la venta.
           Las rechazadas salen tachadas y no cuentan en la comisión.
         </p>
       </div>
@@ -210,7 +227,7 @@ function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
           <table className="w-full text-sm">
             <thead className="bg-neutral-50 text-left text-xs text-neutral-500 dark:bg-neutral-900">
               <tr>
-                <th className={`${th} pl-5`}>Fecha</th><th className={th}>Tienda</th><th className={th}>Cupón</th><th className={th}>Origen</th><th className={th}>Canal</th>
+                <th className={`${th} pl-5`}>Fecha</th><th className={th}>Tienda</th><th className={th}>Cupón</th><th className={th}>Página del clic</th><th className={th}>URL en la tienda</th><th className={th}>Origen</th><th className={th}>Canal</th>
                 <th className={`${th} text-right`}>Compra</th><th className={`${th} text-right`}>Comisión</th><th className={`${th} pr-5`}>Estado</th>
               </tr>
             </thead>
@@ -222,6 +239,8 @@ function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
                     <td className={`${td} pl-5 whitespace-nowrap tabular-nums`}>{saleTime(r.at)}</td>
                     <td className={`${td} whitespace-nowrap`}>{r.storeSlug ? <Link href={`/panel/stores/${r.storeSlug}`} className="hover:underline">{r.store}</Link> : "—"}{r.client && r.client !== SITE_CLIENT_SLUG ? <span className="block text-xs text-neutral-500">{r.client}</span> : null}</td>
                     <td className={`${td} min-w-56`}>{r.coupon || (r.couponId ? `Cupón ${r.couponId}` : "—")}{r.code ? <span className="block text-xs text-neutral-500">Código {r.code}</span> : null}</td>
+                    <td className={`${td} whitespace-nowrap`}><PageCell page={r.page} /></td>
+                    <td className={td}><DestinationCell url={r.destination} /></td>
                     <td className={`${td} whitespace-nowrap`}>{SOURCE_LABEL[r.source] ?? r.source}</td>
                     <td className={`${td} whitespace-nowrap`}>{CHANNEL_LABEL[r.channel] ?? r.channel}</td>
                     <td className={`${td} text-right whitespace-nowrap tabular-nums`}>{r.saleAmount ? money(r.saleAmount, r.currency) : "—"}</td>
