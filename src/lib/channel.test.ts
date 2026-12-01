@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { channelOf } from "./channel.ts";
+import { channelOf, channelOrSource } from "./channel.ts";
 import { clickChannel } from "./click-signals.ts";
 
 const OWN = "cuponlab.com";
@@ -42,4 +42,15 @@ test("clickChannel: the page's ?c=, else what the link itself says", () => {
   assert.equal(clickChannel(null, "telegram"), "telegram");
   assert.equal(clickChannel(null, "externo"), "web");
   assert.equal(clickChannel(null, "tienda"), "");
+});
+
+test("channelOrSource: the recorded channel, else what a campaign origin says", () => {
+  assert.equal(channelOrSource("google", "chatgptcom"), "google");
+  assert.equal(channelOrSource("", "chatgptcom"), "chatgpt");
+  assert.equal(channelOrSource("", "perplexityai"), "perplexity");
+  assert.equal(channelOrSource("", "telegram"), "telegram");
+  assert.equal(channelOrSource("", "chatgpt"), "chatgpt"); // the MCP
+  assert.equal(channelOrSource("", "tienda"), "");
+  assert.equal(channelOrSource("", "portada"), "");
+  assert.equal(channelOrSource("", ""), "");
 });

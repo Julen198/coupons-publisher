@@ -68,3 +68,12 @@ export function channelOf(referrer: string, utmSource: string, ownHost: string):
   if (own && (host === own || host.endsWith(`.${own}`))) return "";
   return channelOfName(host) || "web";
 }
+
+// The channel when the click didn't record one: a campaign word in the origin tells it (a page reached with
+// ?utm_source=chatgpt.com gives its clicks the origin "chatgptcom"; ?utm_source=telegram, "telegram"). CuponLab's own
+// page kinds (portada, tienda, chollo…) tell nothing: "".
+export function channelOrSource(channel: string, source: string): string {
+  if (channel) return channel;
+  const s = source.trim().toLowerCase();
+  return channelOfName(s) || channelOfName(s.replace(/(com|ai|es|org|net|me)$/, ".$1"));
+}

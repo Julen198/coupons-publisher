@@ -200,13 +200,13 @@ function DestinationCell({ url }: { url: string }) {
   if (!URL.canParse(url)) return <>—</>;
   const u = new URL(url);
   const label = `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}`;
-  return <a href={u.href} target="_blank" rel="noopener noreferrer" title={u.href} className="block max-w-72 truncate text-blue-700 hover:underline dark:text-blue-400">{label}</a>;
+  return <a href={u.href} target="_blank" rel="noopener noreferrer" title={u.href} className="text-blue-700 hover:underline dark:text-blue-400">{label}</a>;
 }
 
 // Every sale of the period, newest first: what was clicked, on which page and to which store page, how the reader
 // arrived, and what it earned
 function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
-  const th = "px-3 py-2 font-medium whitespace-nowrap";
+  const th = "px-3 py-2 font-medium";
   const td = "px-3 py-2.5 align-top";
   return (
     <section aria-labelledby="sales" className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
@@ -223,12 +223,15 @@ function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
       ) : sales.length === 0 ? (
         <p className="px-5 py-6 text-sm text-neutral-500">Sin ventas en este periodo.</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+        <>
+          <table className="w-full table-fixed text-sm">
+            <colgroup>
+              <col className="w-[14%]" /><col className="w-[26%]" /><col className="w-[32%]" /><col className="w-[14%]" /><col className="w-[14%]" />
+            </colgroup>
             <thead className="bg-neutral-50 text-left text-xs text-neutral-500 dark:bg-neutral-900">
               <tr>
-                <th className={`${th} pl-5`}>Fecha</th><th className={th}>Tienda</th><th className={th}>Cupón</th><th className={th}>Página del clic</th><th className={th}>URL en la tienda</th><th className={th}>Origen</th><th className={th}>Canal</th>
-                <th className={`${th} text-right`}>Compra</th><th className={`${th} text-right`}>Comisión</th><th className={`${th} pr-5`}>Estado</th>
+                <th className={`${th} pl-5`}>Fecha</th><th className={th}>Tienda y cupón</th><th className={th}>Página del clic → tienda</th>
+                <th className={th}>Origen y canal</th><th className={`${th} pr-5 text-right`}>Comisión</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
@@ -236,23 +239,29 @@ function SalesTable({ sales, awin }: { sales: SaleRow[]; awin: boolean }) {
                 const out = r.status === "declined" || r.status === "deleted";
                 return (
                   <tr key={r.id} className={out ? "text-neutral-400 line-through" : undefined}>
-                    <td className={`${td} pl-5 whitespace-nowrap tabular-nums`}>{saleTime(r.at)}</td>
-                    <td className={`${td} whitespace-nowrap`}>{r.storeSlug ? <Link href={`/panel/stores/${r.storeSlug}`} className="hover:underline">{r.store}</Link> : "—"}{r.client && r.client !== SITE_CLIENT_SLUG ? <span className="block text-xs text-neutral-500">{r.client}</span> : null}</td>
-                    <td className={`${td} min-w-56`}>{r.coupon || (r.couponId ? `Cupón ${r.couponId}` : "—")}{r.code ? <span className="block text-xs text-neutral-500">Código {r.code}</span> : null}</td>
-                    <td className={`${td} whitespace-nowrap`}><PageCell page={r.page} /></td>
-                    <td className={td}><DestinationCell url={r.destination} /></td>
-                    <td className={`${td} whitespace-nowrap`}>{SOURCE_LABEL[r.source] ?? r.source}</td>
-                    <td className={`${td} whitespace-nowrap`}>{CHANNEL_LABEL[r.channel] ?? r.channel}</td>
-                    <td className={`${td} text-right whitespace-nowrap tabular-nums`}>{r.saleAmount ? money(r.saleAmount, r.currency) : "—"}</td>
-                    <td className={`${td} text-right font-semibold whitespace-nowrap tabular-nums`}>{money(r.amount, r.currency)}</td>
-                    <td className={`${td} pr-5 whitespace-nowrap`}>{STATUS_LABEL[r.status] ?? r.status}</td>
+                    <td className={`${td} pl-5 tabular-nums`}>{saleTime(r.at)}<span className="block text-xs text-neutral-500">{STATUS_LABEL[r.status] ?? r.status}</span></td>
+                    <td className={`${td} break-words`}>
+                      <span className="font-medium">{r.storeSlug ? <Link href={`/panel/stores/${r.storeSlug}`} className="hover:underline">{r.store}</Link> : "—"}</span>
+                      {r.client && r.client !== SITE_CLIENT_SLUG ? <span className="text-xs text-neutral-500"> · {r.client}</span> : null}
+                      <span className="block">{r.coupon || (r.couponId ? `Cupón ${r.couponId}` : "—")}</span>
+                      {r.code ? <span className="block text-xs text-neutral-500">Código {r.code}</span> : null}
+                    </td>
+                    <td className={`${td} break-all`}>
+                      <PageCell page={r.page} />
+                      <span className="block text-xs text-neutral-500">→ <DestinationCell url={r.destination} /></span>
+                    </td>
+                    <td className={`${td} break-words`}>{SOURCE_LABEL[r.source] ?? r.source}<span className="block text-xs text-neutral-500">{CHANNEL_LABEL[r.channel] ?? r.channel}</span></td>
+                    <td className={`${td} pr-5 text-right tabular-nums`}>
+                      <span className="font-semibold">{money(r.amount, r.currency)}</span>
+                      <span className="block text-xs text-neutral-500">{r.saleAmount ? `de ${money(r.saleAmount, r.currency)}` : ""}</span>
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
           {sales.length >= 200 && <p className="px-5 py-3 text-xs text-neutral-500">Se muestran las 200 más recientes.</p>}
-        </div>
+        </>
       )}
     </section>
   );

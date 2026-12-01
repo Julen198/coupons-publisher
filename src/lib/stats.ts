@@ -4,6 +4,7 @@
 import { sql } from "./db";
 import { commissionsBetween, salesBetween, type CommissionTotals, type Money, type SaleRow } from "./commissions";
 import { channelColumns } from "./tracking-columns.ts";
+import { channelOrSource } from "./channel.ts";
 import { guideSlugs } from "./store-guides.ts";
 import { assistantOfSource } from "./ai-traffic.ts";
 import { ASSISTANT_SOURCES as AI_SOURCES } from "./click-signals.ts";
@@ -198,9 +199,9 @@ export async function loadStats(d: StatsRange): Promise<Stats> {
     aiVisits: g.ga4?.ai.daily.get(day) ?? 0,
     liveReads: bots?.liveDaily.get(day) ?? 0,
   }));
-  const countBy = (k: "source" | "channel") => cur.filter((x) => isClick(x.kind)).reduce((m, x) => m.set(x[k], (m.get(x[k]) ?? 0) + x.n), new Map<string, number>());
-  const origins = originRows(countBy("source"), money.bySource);
-  const channels = originRows(countBy("channel"), money.byChannel);
+  const countBy = (key: (x: (typeof cur)[number]) => string) => cur.filter((x) => isClick(x.kind)).reduce((m, x) => m.set(key(x), (m.get(key(x)) ?? 0) + x.n), new Map<string, number>());
+  const origins = originRows(countBy((x) => x.source), money.bySource);
+  const channels = originRows(countBy((x) => channelOrSource(x.channel, x.source)), money.byChannel);
   // Google's and Bing's searches side by side (by the same lowercase text); a search only Bing has gets Google's zeros
   const bingBy = new Map(bingQ.map((x) => [x.keys[0], x]));
   const queries: QueryRow[] = (g.search?.queries ?? []).map((x) => {

@@ -117,6 +117,7 @@ export const SOURCE_LABEL: Record<string, string> = {
   externo: "Otra web",
   claude: "Claude (MCP)",
   chatgpt: "ChatGPT (MCP)",
+  chatgptcom: "Enlace de ChatGPT", // a page reached with ChatGPT's ?utm_source=chatgpt.com
   ia: "Otros asistentes de IA (MCP)",
 };
 
