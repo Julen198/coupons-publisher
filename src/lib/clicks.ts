@@ -192,47 +192,67 @@ export interface ClickLogRow {
 
 export const CLICK_LOG_LIMIT = 300;
 
-// The period's clicks out to a store, newest first (at most CLICK_LOG_LIMIT), for the same client/store filters as the
-// stats, or only one Madrid day (`day`, "YYYY-MM-DD") when given. `total` = how many match, the list may be cut.
-// Empty until the migration adds kind/ref/ua_hash (an old row has no page nor browser to show).
-export async function clickLog(o: { days: number; clientId?: number; allowed: number[] | null; storeId?: number; day?: string }): Promise<{ rows: ClickLogRow[]; total: number }> {
+export interface ClickLogFilter {
+  days: number;
+  clientId?: number;
+  allowed: number[] | null;
+  storeId?: number;
+  day?: string; // one Madrid day, "YYYY-MM-DD", instead of the whole period
+  source?: string; // clicks.source as stored ("" is no filter; "-" = clicks without one)
+  channel?: string; // clicks.channel as stored (same)
+  kind?: "go" | "untracked";
+  minSameBrowser?: number; // only browsers with at least this many clicks out that day
+  page?: string; // text the click's page (ref) contains
+  couponId?: number;
+}
+
+// The period's clicks out to a store, newest first (at most CLICK_LOG_LIMIT), with every filter of the list applied
+// before the cut. `total` = how many match. Empty until the migration adds kind/ref/ua_hash (an old row has no page nor
+// browser to show).
+export async function clickLog(o: ClickLogFilter): Promise<{ rows: ClickLogRow[]; total: number }> {
   await io();
   return channelColumns.run((withChannel) => clickSourceColumn.run((withSource) => clickColumns.run(async (present) => {
     if (!present) return { rows: [], total: 0 };
     const { s, since, forClient } = rangeOf(o.days, o.clientId, o.allowed, o.storeId);
-    const when = o.day
-      ? s`(k.at AT TIME ZONE 'Europe/Madrid')::date = ${o.day}::date`
-      : s`(k.at AT TIME ZONE 'Europe/Madrid') >= ${since}`;
-    const where = s`${when} ${forClient} AND k.kind <> 'copy'`;
-    const [rows, [count]] = await Promise.all([
-      s<(Omit<ClickLogRow, "sameBrowser"> & { same_browser: number; store_slug: string; coupon_id: number })[]>`
-        WITH picked AS (
-          SELECT k.id, k.at, (k.at AT TIME ZONE 'Europe/Madrid')::date AS day, k.client_id, k.store_id, k.coupon_id, k.kind, k.ref, k.ua_hash,
-            ${withSource ? s`k.source` : s`''::text`} AS source, ${withSource && withChannel ? s`k.channel` : s`''::text`} AS channel
-          FROM clicks k WHERE ${where} ORDER BY k.at DESC LIMIT ${CLICK_LOG_LIMIT}
-        ),
-        -- clicks out per browser and Madrid day, only over the days in the list (the at index keeps it to those days)
-        per_browser AS (
-          SELECT b.ua_hash, (b.at AT TIME ZONE 'Europe/Madrid')::date AS day, count(*)::int AS n FROM clicks b
-          WHERE b.at >= (SELECT min(day) FROM picked)::timestamp AT TIME ZONE 'Europe/Madrid'
-            AND b.at < ((SELECT max(day) FROM picked) + 1)::timestamp AT TIME ZONE 'Europe/Madrid'
-            AND b.kind <> 'copy' AND b.ua_hash <> '' AND b.ua_hash IN (SELECT ua_hash FROM picked)
-          GROUP BY 1, 2
-        )
-        SELECT p.id, to_char(p.at AT TIME ZONE 'Europe/Madrid', 'YYYY-MM-DD HH24:MI:SS') AS at, c.name AS client,
-          st.name AS store, st.slug AS store_slug, p.coupon_id, coalesce(cp.title, '') AS coupon, p.kind, p.ref, p.source, p.channel,
-          coalesce(pb.n, 1) AS same_browser
-        FROM picked p JOIN clients c ON c.id = p.client_id JOIN stores st ON st.id = p.store_id LEFT JOIN coupons cp ON cp.id = p.coupon_id
-          LEFT JOIN per_browser pb ON pb.ua_hash = p.ua_hash AND pb.day = p.day
-        ORDER BY p.at DESC`,
-      s<{ n: number }[]>`SELECT count(*)::int AS n FROM clicks k WHERE ${where}`,
-    ]);
+    const local = s`(k.at AT TIME ZONE 'Europe/Madrid')`;
+    const when = o.day ? s`${local}::date = ${o.day}::date` : s`${local} >= ${since}`;
+    const stored = (v: string | undefined) => (v === "-" ? "" : v);
+    const bySource = withSource && o.source ? s`AND k.source = ${stored(o.source)!}` : s``;
+    const byChannel = withSource && withChannel && o.channel ? s`AND k.channel = ${stored(o.channel)!}` : s``;
+    const byKind = o.kind ? s`AND k.kind = ${o.kind}` : s``;
+    const byPage = o.page ? s`AND k.ref ILIKE ${`%${o.page.replace(/[\\%_]/g, (m) => `\\${m}`)}%`}` : s``;
+    const byCoupon = o.couponId ? s`AND k.coupon_id = ${o.couponId}` : s``;
+    const minSame = Math.max(1, Math.trunc(o.minSameBrowser ?? 1));
+    const rows = await s<(Omit<ClickLogRow, "sameBrowser"> & { same_browser: number; store_slug: string; coupon_id: number; total: number })[]>`
+      WITH picked AS (
+        SELECT k.id, k.at, ${local}::date AS day, k.client_id, k.store_id, k.coupon_id, k.kind, k.ref, k.ua_hash,
+          ${withSource ? s`k.source` : s`''::text`} AS source, ${withSource && withChannel ? s`k.channel` : s`''::text`} AS channel
+        FROM clicks k
+        WHERE ${when} ${forClient} AND k.kind <> 'copy' ${bySource} ${byChannel} ${byKind} ${byPage} ${byCoupon}
+      ),
+      -- clicks out per browser and Madrid day over all of CuponLab (whatever the filters), only for the days listed
+      per_browser AS (
+        SELECT b.ua_hash, (b.at AT TIME ZONE 'Europe/Madrid')::date AS day, count(*)::int AS n FROM clicks b
+        WHERE b.at >= (SELECT min(day) FROM picked)::timestamp AT TIME ZONE 'Europe/Madrid'
+          AND b.at < ((SELECT max(day) FROM picked) + 1)::timestamp AT TIME ZONE 'Europe/Madrid'
+          AND b.kind <> 'copy' AND b.ua_hash <> '' AND b.ua_hash IN (SELECT ua_hash FROM picked)
+        GROUP BY 1, 2
+      ),
+      counted AS (
+        SELECT p.*, coalesce(pb.n, 1) AS same_browser FROM picked p LEFT JOIN per_browser pb ON pb.ua_hash = p.ua_hash AND pb.day = p.day
+        WHERE coalesce(pb.n, 1) >= ${minSame}
+      )
+      SELECT p.id, to_char(p.at AT TIME ZONE 'Europe/Madrid', 'YYYY-MM-DD HH24:MI:SS') AS at, c.name AS client,
+        st.name AS store, st.slug AS store_slug, p.coupon_id, coalesce(cp.title, '') AS coupon, p.kind, p.ref, p.source, p.channel,
+        p.same_browser, count(*) OVER ()::int AS total
+      FROM counted p JOIN clients c ON c.id = p.client_id JOIN stores st ON st.id = p.store_id LEFT JOIN coupons cp ON cp.id = p.coupon_id
+      ORDER BY p.at DESC LIMIT ${CLICK_LOG_LIMIT}`;
     return {
       rows: rows.map((r) => ({
         id: r.id, at: r.at, client: r.client, store: r.store, storeSlug: r.store_slug, couponId: r.coupon_id, coupon: r.coupon,
         kind: r.kind, ref: r.ref ?? "", source: r.source ?? "", channel: r.channel ?? "", sameBrowser: Math.max(1, r.same_browser),
       })),
-      total: count?.n ?? 0,
+      total: rows[0]?.total ?? 0,
     };
   })));
 }
