@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { madridToday, siteUrl } from "@/lib/site-text";
+import { siteUrl } from "@/lib/site-text";
 import { io } from "next/cache";
 import { cardCls, PageHeader } from "@/app/ui";
 import { canEdit, requireUser } from "@/lib/auth";
@@ -185,11 +185,7 @@ function OriginTable({ id, title, note, rows, labels, awin }: { id: string; titl
 }
 
 // The «Clics a tiendas» card opens the clicks one by one for the same period (Ayer: that day only)
-function clicksHref(days: number): string {
-  if (days !== 1) return `/panel/estadisticas?tab=clics&days=${days === 7 ? 7 : 30}#click-log`;
-  const yesterday = new Date(Date.parse(`${madridToday().iso}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-  return `/panel/estadisticas?tab=clics&days=7&dia=${yesterday}#click-log`;
-}
+const clicksHref = (days: number): string => `/panel/estadisticas?tab=clics&days=${days === 1 ? "ayer" : days === 7 ? 7 : 30}#click-log`;
 
 const STATUS_LABEL: Record<string, string> = { pending: "Pendiente", approved: "Aprobada", declined: "Rechazada", deleted: "Borrada", bonus: "Bonus" };
 const money = (v: number, currency: string) => v.toLocaleString("es-ES", { style: "currency", currency: /^[A-Z]{3}$/.test(currency) ? currency : "EUR" });
