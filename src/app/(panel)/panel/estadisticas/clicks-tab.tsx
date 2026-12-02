@@ -10,7 +10,13 @@ import { DailyChart } from "./daily-chart";
 import { ClickLog } from "./click-log";
 import { madridToday } from "@/lib/site-text";
 
-const RANGES = [7, 30] as const;
+// The tab's periods (?days=): Hoy, Ayer (that day alone, each against the day before) and the last 7 or 30 days
+const PERIODS = [
+  { key: "hoy", days: 1, back: 0, label: "Hoy", text: "hoy", prev: "el día anterior" },
+  { key: "ayer", days: 1, back: 1, label: "Ayer", text: "ayer", prev: "el día anterior" },
+  { key: "7", days: 7, back: 0, label: "Últimos 7 días", text: "en los últimos 7 días", prev: "los 7 días anteriores" },
+  { key: "30", days: 30, back: 0, label: "Últimos 30 días", text: "en los últimos 30 días", prev: "los 30 días anteriores" },
+] as const;
 // «Mismo navegador» choices of the list: at least this many clicks out that day
 const REPEATS = [2, 5, 10] as const;
 const selectCls = "min-h-10 w-full rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900";
@@ -55,10 +61,11 @@ const dayName = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("es
 export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, string | string[] | undefined> }) {
   const allClients = await listClients();
   const clients = onlyVisible(user, allClients, "id");
-  const days = RANGES.find((r) => String(r) === sp.days) ?? 30;
+  const period = PERIODS.find((p) => p.key === sp.days) ?? PERIODS[3];
+  const { days, back } = period;
   const client = clients.find((c) => c.slug === sp.client);
   const allowed = visibleClientIds(user);
-  const stores = await clickedStores(days, client?.id, allowed);
+  const stores = await clickedStores(days, client?.id, allowed, back);
   const store = stores.find((s) => s.slug === sp.store);
   // the click-by-click list can narrow to one Madrid day of the period (?dia=YYYY-MM-DD, «Hoy», «Ayer»)
   const today = madridToday().iso;
@@ -72,8 +79,8 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
   const minSame = REPEATS.find((n) => String(n) === str("repes"));
   const page = str("pagina");
   const [stats, log] = await Promise.all([
-    clickStats(days, client?.id, allowed, store?.id),
-    clickLog({ days, clientId: client?.id, allowed, storeId: store?.id, day, source, channel, kind, minSameBrowser: minSame, page }),
+    clickStats(days, client?.id, allowed, store?.id, back),
+    clickLog({ days, back, clientId: client?.id, allowed, storeId: store?.id, day, source, channel, kind, minSameBrowser: minSame, page }),
   ]);
   const listFiltered = !!(day || source || channel || kind || minSame || page);
 
@@ -86,11 +93,11 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
   const byChannel: ClickRow[] = stats.byChannel.map((r, i) => ({ id: i, slug: r.channel, name: CHANNEL_LABEL[r.channel] ?? r.channel, clicks: r.clicks }));
 
   const kpis = [
-    { label: `Clics (${days} días)`, value: stats.total.toLocaleString("es-ES"), note: [client ? client.name : "Todos los medios", store?.name].filter(Boolean).join(" · ") },
+    { label: `Clics (${period.label.toLowerCase()})`, value: stats.total.toLocaleString("es-ES"), note: [client ? client.name : "Todos los medios", store?.name].filter(Boolean).join(" · ") },
     {
       label: "Frente al periodo anterior",
       value: change === null ? "—" : `${change > 0 ? "▲ +" : change < 0 ? "▼ " : ""}${change}%`,
-      note: `${stats.previous.toLocaleString("es-ES")} clics los ${days} días anteriores`,
+      note: `${stats.previous.toLocaleString("es-ES")} clics ${period.prev}`,
     },
     {
       label: "Ir a la tienda frente a copiar código",
@@ -99,7 +106,7 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
         ? `${stats.byKind.untracked.toLocaleString("es-ES")} fueron a la tienda sin tracking`
         : "con tracking / códigos copiados",
     },
-    { label: "Media diaria", value: Math.round(stats.total / days).toLocaleString("es-ES"), note: "clics al día" },
+    ...(days > 1 ? [{ label: "Media diaria", value: Math.round(stats.total / days).toLocaleString("es-ES"), note: "clics al día" }] : []),
     { label: "Tienda con más clics", value: stats.byStore[0]?.name ?? "—", note: stats.byStore[0] ? `${stats.byStore[0].clicks.toLocaleString("es-ES")} clics` : "" },
   ];
 
@@ -107,20 +114,20 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-end gap-3">
         <nav aria-label="Periodo" className="flex gap-1">
-          {RANGES.map((r) => (
+          {PERIODS.map((p) => (
             <Link
-              key={r}
-              href={{ query: { ...filters, days: r } }}
-              aria-current={days === r ? "true" : undefined}
-              className={`flex min-h-10 items-center rounded-md px-3 text-sm ${days === r ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "border border-neutral-300 dark:border-neutral-700"}`}
+              key={p.key}
+              href={{ query: { ...filters, days: p.key } }}
+              aria-current={period.key === p.key ? "true" : undefined}
+              className={`flex min-h-10 items-center rounded-md px-3 text-sm ${period.key === p.key ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "border border-neutral-300 dark:border-neutral-700"}`}
             >
-              Últimos {r} días
+              {p.label}
             </Link>
           ))}
         </nav>
         <form className="flex items-end gap-2">
           <input type="hidden" name="tab" value="clics" />
-          <input type="hidden" name="days" value={days} />
+          <input type="hidden" name="days" value={period.key} />
           <div className="flex w-60 flex-col gap-1 text-xs text-neutral-500">
             <span aria-hidden="true">Medio</span>
             <Combobox
@@ -150,7 +157,7 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
             />
           </div>
           <button className="min-h-10 rounded-md border border-neutral-300 px-3 text-sm dark:border-neutral-700">Filtrar</button>
-          {(client || store || listFiltered || days !== 30) && <ClearFilters href="/panel/estadisticas?tab=clics" />}
+          {(client || store || listFiltered || period.key !== "30") && <ClearFilters href="/panel/estadisticas?tab=clics" />}
         </form>
         {user.role === "admin" && <a href="/api/export/clicks" download className={`${btnSecondaryCls} ml-auto`}>Exportar CSV</a>}
       </div>
@@ -171,16 +178,16 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
       </section>
 
       <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-6">
-        {!client && <BreakdownTable title="Por medio" rows={stats.byClient} hrefFor={(r) => `/panel/estadisticas?tab=clics&days=${days}&client=${r.slug}`} />}
-        <BreakdownTable title="Por tienda" rows={stats.byStore} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days), store: r.slug })}#click-log`} />
-        <BreakdownTable title="Por origen" rows={bySource} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days), origen: r.slug || "-" })}#click-log`} />
-        <BreakdownTable title="Por canal de llegada" rows={byChannel} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days), canal: r.slug || "-" })}#click-log`} />
+        {!client && <BreakdownTable title="Por medio" rows={stats.byClient} hrefFor={(r) => `/panel/estadisticas?tab=clics&days=${period.key}&client=${r.slug}`} />}
+        <BreakdownTable title="Por tienda" rows={stats.byStore} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: period.key, store: r.slug })}#click-log`} />
+        <BreakdownTable title="Por origen" rows={bySource} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: period.key, origen: r.slug || "-" })}#click-log`} />
+        <BreakdownTable title="Por canal de llegada" rows={byChannel} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: period.key, canal: r.slug || "-" })}#click-log`} />
       </div>
 
       <div className="flex flex-col gap-3">
         <form aria-label="Filtros de la lista de clics" action="/panel/estadisticas#click-log" className={`${cardCls} grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] items-end gap-3`}>
           <input type="hidden" name="tab" value="clics" />
-          <input type="hidden" name="days" value={days} />
+          <input type="hidden" name="days" value={period.key} />
           <div className={fieldCls}>
             <span aria-hidden="true">Medio</span>
             <Combobox name="client" label="Medio" defaultValue={client?.slug ?? ""} placeholder="Todos los medios" allLabel="Todos los medios"
@@ -195,7 +202,7 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
           <label className={fieldCls}>
             Día
             <select name="dia" defaultValue={day ?? ""} className={selectCls}>
-              <option value="">Últimos {days} días</option>
+              <option value="">{days > 1 ? period.label : `Todo ${period.text}`}</option>
               {stats.byDay.slice().reverse().map((d) => (
                 <option key={d.day} value={d.day}>{d.day === today ? "Hoy" : d.day === yesterday ? "Ayer" : dayName(d.day)} ({d.clicks.toLocaleString("es-ES")})</option>
               ))}
@@ -236,10 +243,10 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
           </label>
           <div className="flex items-center gap-2">
             <button className={`${btnSecondaryCls} min-h-10`}>Filtrar lista</button>
-            {listFiltered && <ClearFilters href={`/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days) })}#click-log`} />}
+            {listFiltered && <ClearFilters href={`/panel/estadisticas?${new URLSearchParams({ ...filters, days: period.key })}#click-log`} />}
           </div>
         </form>
-        <ClickLog rows={log.rows} total={log.total} scope={`${day ? dayLabel(day) : `en los últimos ${days} días`}${store ? ` en ${store.name}` : ""}${client ? ` de ${client.name}` : ""}${listFiltered && (source || channel || kind || minSame || page) ? " con los filtros elegidos" : ""}`} />
+        <ClickLog rows={log.rows} total={log.total} scope={`${day ? dayLabel(day) : period.text}${store ? ` en ${store.name}` : ""}${client ? ` de ${client.name}` : ""}${listFiltered && (source || channel || kind || minSame || page) ? " con los filtros elegidos" : ""}`} />
       </div>
 
       <section aria-labelledby="top" className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">

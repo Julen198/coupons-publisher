@@ -83,32 +83,36 @@ export async function recordClick(e: ClickEvent): Promise<"recorded" | "duplicat
 
 // Click stats for the last `days` full days + today, optionally for one client.
 // `allowed` = client ids the viewer may see (null = all). Days are Madrid calendar days.
-export async function clickStats(days: number, clientId?: number, allowed: number[] | null = null, storeId?: number): Promise<ClickStats> {
+// `back` moves the whole period that many days into the past: days 1 + back 1 = yesterday only.
+export async function clickStats(days: number, clientId?: number, allowed: number[] | null = null, storeId?: number, back = 0): Promise<ClickStats> {
   await io();
   const [stats, bySource, byChannel] = await Promise.all([
-    clickColumns.run((present) => statsQuery(present, days, clientId, allowed, storeId)),
-    clickSourceColumn.run((present) => (present ? sourceQuery(days, clientId, allowed, storeId) : Promise.resolve([]))),
-    channelColumns.run((present) => (present ? channelQuery(days, clientId, allowed, storeId) : Promise.resolve([]))),
+    clickColumns.run((present) => statsQuery(present, days, clientId, allowed, storeId, back)),
+    clickSourceColumn.run((present) => (present ? sourceQuery(days, clientId, allowed, storeId, back) : Promise.resolve([]))),
+    channelColumns.run((present) => (present ? channelQuery(days, clientId, allowed, storeId, back) : Promise.resolve([]))),
   ]);
   return { ...stats, bySource, byChannel };
 }
 
-// The period's start (Madrid day) and the client (and store) filter, shared by the stats queries
-function rangeOf(days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number) {
+// The period's start and last day (Madrid days) and the client (and store) filter, shared by the stats queries. A
+// period moved `back` days ends that many days before today: the filter then also stops at its last day.
+function rangeOf(days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number, back = 0) {
   const s = sql();
-  const since = s`date_trunc('day', now() AT TIME ZONE 'Europe/Madrid') - ${days - 1} * interval '1 day'`;
+  const lastDay = s`date_trunc('day', now() AT TIME ZONE 'Europe/Madrid') - ${back} * interval '1 day'`;
+  const since = s`${lastDay} - ${days - 1} * interval '1 day'`;
+  const upTo = back > 0 ? s`AND (k.at AT TIME ZONE 'Europe/Madrid') < ${lastDay} + interval '1 day'` : s``;
   const byClient = clientId
     ? s`AND k.client_id = ${clientId}`
     : allowed
       ? s`AND k.client_id = ANY(${allowed.length ? allowed : [0]}::int[])`
       : s``;
-  const forClient = storeId ? s`${byClient} AND k.store_id = ${storeId}` : byClient;
-  return { s, since, forClient };
+  const forClient = s`${storeId ? s`${byClient} AND k.store_id = ${storeId}` : byClient} ${upTo}`;
+  return { s, since, lastDay, forClient };
 }
 
 // Clicks out to a store in the period by origin, most first (copies apart, as in the total)
-async function sourceQuery(days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number): Promise<SourceClickRow[]> {
-  const { s, since, forClient } = rangeOf(days, clientId, allowed, storeId);
+async function sourceQuery(days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number, back = 0): Promise<SourceClickRow[]> {
+  const { s, since, forClient } = rangeOf(days, clientId, allowed, storeId, back);
   const rows = await s<SourceClickRow[]>`
     SELECT k.source, count(*)::int AS clicks FROM clicks k
     WHERE (k.at AT TIME ZONE 'Europe/Madrid') >= ${since} ${forClient} AND k.kind <> 'copy'
@@ -117,8 +121,8 @@ async function sourceQuery(days: number, clientId: number | undefined, allowed: 
 }
 
 // Clicks out to a store in the period by the reader's arrival channel, most first
-async function channelQuery(days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number): Promise<ChannelClickRow[]> {
-  const { s, since, forClient } = rangeOf(days, clientId, allowed, storeId);
+async function channelQuery(days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number, back = 0): Promise<ChannelClickRow[]> {
+  const { s, since, forClient } = rangeOf(days, clientId, allowed, storeId, back);
   const rows = await s<ChannelClickRow[]>`
     SELECT k.channel, count(*)::int AS clicks FROM clicks k
     WHERE (k.at AT TIME ZONE 'Europe/Madrid') >= ${since} ${forClient} AND k.kind <> 'copy'
@@ -126,8 +130,8 @@ async function channelQuery(days: number, clientId: number | undefined, allowed:
   return rows.map((r) => ({ channel: r.channel, clicks: r.clicks }));
 }
 
-async function statsQuery(present: boolean, days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number): Promise<Omit<ClickStats, "bySource" | "byChannel">> {
-  const { s, since, forClient } = rangeOf(days, clientId, allowed, storeId);
+async function statsQuery(present: boolean, days: number, clientId: number | undefined, allowed: number[] | null, storeId?: number, back = 0): Promise<Omit<ClickStats, "bySource" | "byChannel">> {
+  const { s, since, lastDay, forClient } = rangeOf(days, clientId, allowed, storeId, back);
   // clicks out to a store: copies are their own count
   const out = present ? s`AND k.kind <> 'copy'` : s``;
   const inRange = s`(k.at AT TIME ZONE 'Europe/Madrid') >= ${since} ${forClient} ${out}`;
@@ -144,7 +148,7 @@ async function statsQuery(present: boolean, days: number, clientId: number | und
       : Promise.resolve([]),
     s<{ day: string; clicks: string }[]>`
       SELECT to_char(d, 'YYYY-MM-DD') AS day, count(k.id) AS clicks
-      FROM generate_series(${since}, date_trunc('day', now() AT TIME ZONE 'Europe/Madrid'), interval '1 day') AS d
+      FROM generate_series(${since}, ${lastDay}, interval '1 day') AS d
       LEFT JOIN clicks k ON date_trunc('day', k.at AT TIME ZONE 'Europe/Madrid') = d ${forClient} ${out}
       GROUP BY d ORDER BY d`,
     s<ClickRow[]>`
@@ -194,6 +198,7 @@ export const CLICK_LOG_LIMIT = 300;
 
 export interface ClickLogFilter {
   days: number;
+  back?: number; // the period moved this many days into the past (see clickStats)
   clientId?: number;
   allowed: number[] | null;
   storeId?: number;
@@ -213,7 +218,7 @@ export async function clickLog(o: ClickLogFilter): Promise<{ rows: ClickLogRow[]
   await io();
   return channelColumns.run((withChannel) => clickSourceColumn.run((withSource) => clickColumns.run(async (present) => {
     if (!present) return { rows: [], total: 0 };
-    const { s, since, forClient } = rangeOf(o.days, o.clientId, o.allowed, o.storeId);
+    const { s, since, forClient } = rangeOf(o.days, o.clientId, o.allowed, o.storeId, o.back ?? 0);
     const local = s`(k.at AT TIME ZONE 'Europe/Madrid')`;
     const when = o.day ? s`${local}::date = ${o.day}::date` : s`${local} >= ${since}`;
     const stored = (v: string | undefined) => (v === "-" ? "" : v);
@@ -258,9 +263,9 @@ export async function clickLog(o: ClickLogFilter): Promise<{ rows: ClickLogRow[]
 }
 
 // The stores with clicks out in the period (for the store filter), most clicked first, whatever store is picked
-export async function clickedStores(days: number, clientId: number | undefined, allowed: number[] | null): Promise<ClickRow[]> {
+export async function clickedStores(days: number, clientId: number | undefined, allowed: number[] | null, back = 0): Promise<ClickRow[]> {
   await io();
-  const { s, since, forClient } = rangeOf(days, clientId, allowed);
+  const { s, since, forClient } = rangeOf(days, clientId, allowed, undefined, back);
   const rows = await s<ClickRow[]>`
     SELECT st.id, st.name, st.slug, count(*)::int AS clicks FROM clicks k JOIN stores st ON st.id = k.store_id
     WHERE (k.at AT TIME ZONE 'Europe/Madrid') >= ${since} ${forClient} GROUP BY st.id ORDER BY clicks DESC`;
