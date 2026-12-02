@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 export default async function ClicksPage({ searchParams }: PageProps<"/panel/clicks">) {
   const sp = await searchParams;
   const q = new URLSearchParams({ tab: "clics" });
-  for (const k of ["days", "client"]) {
+  for (const k of ["days", "client", "store", "dia"]) {
     const v = sp[k];
     if (typeof v === "string") q.set(k, v);
   }
