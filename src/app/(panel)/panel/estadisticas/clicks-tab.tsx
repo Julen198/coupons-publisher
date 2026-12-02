@@ -273,7 +273,7 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
       <p className="text-xs text-neutral-500">
         Cada clic se registra al pasar por <code className="font-mono">/go/…</code> antes de ir a la red. No cuenta bots ni vistas previas de enlaces,
         y el mismo navegador en el mismo cupón cuenta una vez cada 30 segundos. «Copiar código» se cuenta aparte y no suma en el total.
-        Si un enlace deja de llevar tracking, el lector va igualmente a la tienda y el clic sale como sin tracking.
+        Si un enlace deja de llevar tracking, el lector va igualmente a la tienda y el clic sale como sin tracking. Con un cupón caducado, el clic solo cuenta si el lector pulsa «Seguir a la tienda» en la página intermedia (hasta el 2 de diciembre de 2026 contaba al abrirla).
         El origen es la página o campaña donde se hizo el clic (portada, página de tienda, ficha, página del medio, widget,
         o el <code className="font-mono">utm_source</code> / <code className="font-mono">?o=</code> del enlace) y va también al final del clickref de la red.
       </p>
