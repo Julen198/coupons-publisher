@@ -68,6 +68,19 @@ function loadingPage(t: Target, location: string) {
   });
 }
 
+// An expired coupon's loading page doesn't jump on its own: the reader chooses. Its «Seguir a la tienda» button comes back
+// here with ?seguir=1 (and the first visit's page as ?p=), and only then is the click counted and the reader sent to the
+// network: our clicks then match the network's (a reader who leaves on that page never reached the store).
+const isExpired = (t: Target) => {
+  const status = statusOf(t.coupon, madridToday().iso);
+  return status === "expired" || status === "archived";
+};
+
+function followUrl(t: Target, ref: string, source: string, channel: string): string {
+  const q = new URLSearchParams({ seguir: "1", ...(source && { o: source }), ...(channel && { c: channel }), ...(ref && { p: ref }) });
+  return `${siteUrl()}/go/${encodeURIComponent(t.client.slug)}/${t.coupon.id}?${q}`;
+}
+
 // Click on a coupon button: count it, then send the reader to the tracked link through the loading page. If that link stopped being tracked since
 // the page was rendered (data changed), the reader still goes to the store and the click is logged as untracked so it
 // shows in Clics. Whatever fails, the reader is redirected: never a 500.
@@ -77,20 +90,24 @@ export async function GET(req: Request, ctx: RouteContext<"/go/[client]/[coupon]
     target = await load(ctx);
     if (!target) return NOT_FOUND();
     const { client, coupon, store } = target;
-    const ref = refPath(req.headers.get("referer"), siteUrl());
-    // where the click was made: the link's ?o=, else what the page it came from says (see clickSource)
     const params = new URL(req.url).searchParams;
+    const following = params.get("seguir") === "1";
+    // the page the button was on; on the way back from an expired coupon's page, the one the first visit came from
+    const ref = following ? refPath(params.get("p")) : refPath(req.headers.get("referer"), siteUrl());
+    // where the click was made: the link's ?o=, else what the page it came from says (see clickSource)
     const source = clickSource(params.get("o"), ref);
     // how the reader reached CuponLab: the site's pages tag their /go links with ?c= (see channel-tag.tsx)
     const channel = clickChannel(params.get("c"), source);
+    // an expired coupon on our site: the page that asks first, nothing counted yet
+    if (client.slug === SITE_CLIENT_SLUG && !following && isExpired(target)) return loadingPage(target, followUrl(target, ref, source, channel));
     const link = trackedLinkOf(coupon, store, accountsFor(await clientLinks(client), store), source, channel);
     if (isTracked(link)) {
       await count(target, "go", req, ref, source, channel);
-      return toStore(target, link.url);
+      return following ? redirect(link.url) : toStore(target, link.url);
     }
     console.warn("untracked click", { client: client.slug, coupon: coupon.id, store: store.slug, problem: link.problem });
     await count(target, "untracked", req, ref, source, channel);
-    return toStore(target, untrackedUrl(coupon, store));
+    return following ? redirect(untrackedUrl(coupon, store)) : toStore(target, untrackedUrl(coupon, store));
   } catch (e) {
     console.error("go redirect failed", e);
     return redirect(target ? untrackedUrl(target.coupon, target.store) : "/");
