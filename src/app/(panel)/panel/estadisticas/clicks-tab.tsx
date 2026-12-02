@@ -11,13 +11,18 @@ import { ClickLog } from "./click-log";
 import { madridToday } from "@/lib/site-text";
 
 const RANGES = [7, 30] as const;
+// «Mismo navegador» choices of the list: at least this many clicks out that day
+const REPEATS = [2, 5, 10] as const;
+const selectCls = "min-h-10 w-full rounded-md border border-neutral-300 bg-white px-2 text-sm dark:border-neutral-700 dark:bg-neutral-900";
+const fieldCls = "flex flex-col gap-1 text-xs text-neutral-500";
 
 // Magnitude per row: one hue, bar length relative to the top row, value in text ink
 function BreakdownTable({ title, rows, hrefFor }: { title: string; rows: ClickRow[]; hrefFor?: (r: ClickRow) => string }) {
   const top = Math.max(1, ...rows.map((r) => r.clicks));
   return (
-    <section aria-labelledby={`bd-${title}`} className="min-w-0 flex-[1_1_320px] overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+    <section aria-labelledby={`bd-${title}`} className="flex h-96 min-w-0 flex-col overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
       <h2 id={`bd-${title}`} className="border-b border-neutral-200 px-5 py-3 font-semibold dark:border-neutral-800">{title}</h2>
+      <div className="min-h-0 flex-1 overflow-y-auto" tabIndex={0} aria-label={`${title}: lista completa`}>
       <table className="w-full text-sm">
         <thead className="sr-only"><tr><th>Nombre</th><th>Clics</th></tr></thead>
         <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
@@ -37,9 +42,13 @@ function BreakdownTable({ title, rows, hrefFor }: { title: string; rows: ClickRo
           {rows.length === 0 && <tr><td className="px-5 py-6 text-neutral-500">Sin clics en este periodo.</td></tr>}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
+
+// "2026-11-28" → "sáb 28 nov"
+const dayName = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 
 // The «Clics por medio» tab of Estadísticas: our own clicks, per client (medio), store, coupon and origin. Scoped to the
 // clients the user can see, so a viewer of one medio only gets its numbers.
@@ -55,10 +64,18 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
   const today = madridToday().iso;
   const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
   const day = typeof sp.dia === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.dia) ? sp.dia : undefined;
+  // the list's own filters (on top of period, medio and tienda): origin, channel, tracking, repeats of one browser, page
+  const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string).trim().slice(0, 100) : "");
+  const source = str("origen");
+  const channel = str("canal");
+  const kind = str("tipo") === "go" || str("tipo") === "untracked" ? (str("tipo") as "go" | "untracked") : undefined;
+  const minSame = REPEATS.find((n) => String(n) === str("repes"));
+  const page = str("pagina");
   const [stats, log] = await Promise.all([
     clickStats(days, client?.id, allowed, store?.id),
-    clickLog({ days, clientId: client?.id, allowed, storeId: store?.id, day }),
+    clickLog({ days, clientId: client?.id, allowed, storeId: store?.id, day, source, channel, kind, minSameBrowser: minSame, page }),
   ]);
+  const listFiltered = !!(day || source || channel || kind || minSame || page);
 
   const change = stats.previous ? Math.round(((stats.total - stats.previous) / stats.previous) * 100) : null;
   const filters = { tab: "clics", ...(client && { client: client.slug }), ...(store && { store: store.slug }) };
@@ -133,7 +150,7 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
             />
           </div>
           <button className="min-h-10 rounded-md border border-neutral-300 px-3 text-sm dark:border-neutral-700">Filtrar</button>
-          {(client || store || day || days !== 30) && <ClearFilters href="/panel/estadisticas?tab=clics" />}
+          {(client || store || listFiltered || days !== 30) && <ClearFilters href="/panel/estadisticas?tab=clics" />}
         </form>
         {user.role === "admin" && <a href="/api/export/clicks" download className={`${btnSecondaryCls} ml-auto`}>Exportar CSV</a>}
       </div>
@@ -153,35 +170,76 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
         <DailyChart data={stats.byDay} />
       </section>
 
-      <div className="flex flex-wrap items-start gap-6">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-6">
         {!client && <BreakdownTable title="Por medio" rows={stats.byClient} hrefFor={(r) => `/panel/estadisticas?tab=clics&days=${days}&client=${r.slug}`} />}
-        <BreakdownTable title="Por tienda" rows={stats.byStore} hrefFor={(r) => `/panel/stores/${r.slug}`} />
-        <BreakdownTable title="Por origen" rows={bySource} />
-        <BreakdownTable title="Por canal de llegada" rows={byChannel} />
+        <BreakdownTable title="Por tienda" rows={stats.byStore} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days), store: r.slug })}#click-log`} />
+        <BreakdownTable title="Por origen" rows={bySource} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days), origen: r.slug || "-" })}#click-log`} />
+        <BreakdownTable title="Por canal de llegada" rows={byChannel} hrefFor={(r) => `/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days), canal: r.slug || "-" })}#click-log`} />
       </div>
 
       <div className="flex flex-col gap-3">
-        <nav aria-label="Día de la lista" className="flex flex-wrap items-center gap-1 text-sm">
-          {[{ label: `Últimos ${days} días`, dia: undefined }, { label: "Hoy", dia: today }, { label: "Ayer", dia: yesterday }].map((o) => (
-            <Link
-              key={o.label}
-              href={{ query: { ...filters, days, ...(o.dia && { dia: o.dia }) }, hash: "click-log" }}
-              aria-current={day === o.dia ? "true" : undefined}
-              className={`flex min-h-10 items-center rounded-md px-3 ${day === o.dia ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "border border-neutral-300 dark:border-neutral-700"}`}
-            >
-              {o.label}
-            </Link>
-          ))}
-          <form className="flex items-center gap-2">
-            {Object.entries({ ...filters, days }).map(([k, v]) => <input key={k} type="hidden" name={k} value={String(v)} />)}
-            <label className="flex items-center gap-2 text-neutral-600 dark:text-neutral-400">
-              Otro día
-              <input type="date" name="dia" defaultValue={day ?? ""} max={today} className="min-h-10 rounded-md border border-neutral-300 bg-transparent px-2 dark:border-neutral-700" />
-            </label>
-            <button className="min-h-10 rounded-md border border-neutral-300 px-3 dark:border-neutral-700">Ver</button>
-          </form>
-        </nav>
-        <ClickLog rows={log.rows} total={log.total} scope={`${day ? dayLabel(day) : `en los últimos ${days} días`}${store ? ` en ${store.name}` : ""}${client ? ` de ${client.name}` : ""}`} />
+        <form aria-label="Filtros de la lista de clics" action="/panel/estadisticas#click-log" className={`${cardCls} grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] items-end gap-3`}>
+          <input type="hidden" name="tab" value="clics" />
+          <input type="hidden" name="days" value={days} />
+          <div className={fieldCls}>
+            <span aria-hidden="true">Medio</span>
+            <Combobox name="client" label="Medio" defaultValue={client?.slug ?? ""} placeholder="Todos los medios" allLabel="Todos los medios"
+              searchPlaceholder="Buscar medio…" emptyText="Ningún medio con ese nombre." options={clients.map((c) => ({ value: c.slug, label: c.name }))} />
+          </div>
+          <div className={fieldCls}>
+            <span aria-hidden="true">Tienda</span>
+            <Combobox name="store" label="Tienda" defaultValue={store?.slug ?? ""} placeholder="Todas las tiendas" allLabel="Todas las tiendas"
+              searchPlaceholder="Buscar tienda…" emptyText="Ninguna tienda con clics en este periodo."
+              options={stores.map((s) => ({ value: s.slug, label: `${s.name} (${s.clicks.toLocaleString("es-ES")})` }))} />
+          </div>
+          <label className={fieldCls}>
+            Día
+            <select name="dia" defaultValue={day ?? ""} className={selectCls}>
+              <option value="">Últimos {days} días</option>
+              {stats.byDay.slice().reverse().map((d) => (
+                <option key={d.day} value={d.day}>{d.day === today ? "Hoy" : d.day === yesterday ? "Ayer" : dayName(d.day)} ({d.clicks.toLocaleString("es-ES")})</option>
+              ))}
+            </select>
+          </label>
+          <label className={fieldCls}>
+            Origen
+            <select name="origen" defaultValue={source} className={selectCls}>
+              <option value="">Todos</option>
+              {stats.bySource.map((r) => <option key={r.source} value={r.source || "-"}>{SOURCE_LABEL[r.source] ?? r.source} ({r.clicks.toLocaleString("es-ES")})</option>)}
+            </select>
+          </label>
+          <label className={fieldCls}>
+            Canal de llegada
+            <select name="canal" defaultValue={channel} className={selectCls}>
+              <option value="">Todos</option>
+              {stats.byChannel.map((r) => <option key={r.channel} value={r.channel || "-"}>{CHANNEL_LABEL[r.channel] ?? r.channel} ({r.clicks.toLocaleString("es-ES")})</option>)}
+            </select>
+          </label>
+          <label className={fieldCls}>
+            Tracking
+            <select name="tipo" defaultValue={kind ?? ""} className={selectCls}>
+              <option value="">Con y sin tracking</option>
+              <option value="go">Con tracking</option>
+              <option value="untracked">Sin tracking</option>
+            </select>
+          </label>
+          <label className={fieldCls}>
+            Mismo navegador
+            <select name="repes" defaultValue={minSame ? String(minSame) : ""} className={selectCls}>
+              <option value="">Cualquiera</option>
+              {REPEATS.map((n) => <option key={n} value={n}>{n} clics o más ese día</option>)}
+            </select>
+          </label>
+          <label className={fieldCls}>
+            Página del clic contiene
+            <input type="search" name="pagina" defaultValue={page} placeholder="/tiendas/jd-sports, runnea…" className={selectCls} />
+          </label>
+          <div className="flex items-center gap-2">
+            <button className={`${btnSecondaryCls} min-h-10`}>Filtrar lista</button>
+            {listFiltered && <ClearFilters href={`/panel/estadisticas?${new URLSearchParams({ ...filters, days: String(days) })}#click-log`} />}
+          </div>
+        </form>
+        <ClickLog rows={log.rows} total={log.total} scope={`${day ? dayLabel(day) : `en los últimos ${days} días`}${store ? ` en ${store.name}` : ""}${client ? ` de ${client.name}` : ""}${listFiltered && (source || channel || kind || minSame || page) ? " con los filtros elegidos" : ""}`} />
       </div>
 
       <section aria-labelledby="top" className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
