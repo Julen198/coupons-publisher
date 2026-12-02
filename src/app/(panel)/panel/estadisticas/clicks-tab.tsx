@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { Combobox } from "@/app/combobox";
-import { clickStats, type ClickRow } from "@/lib/clicks";
+import { clickedStores, clickLog, clickStats, type ClickRow } from "@/lib/clicks";
 import { onlyVisible, visibleClientIds, type User } from "@/lib/auth";
 import { listClients } from "@/lib/db";
 import { SOURCE_LABEL } from "@/lib/click-signals";
 import { CHANNEL_LABEL } from "@/lib/channel";
 import { btnSecondaryCls, cardCls, ClearFilters } from "@/app/ui";
 import { DailyChart } from "./daily-chart";
+import { ClickLog } from "./click-log";
+import { madridToday } from "@/lib/site-text";
 
 const RANGES = [7, 30] as const;
 
@@ -46,17 +48,28 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
   const clients = onlyVisible(user, allClients, "id");
   const days = RANGES.find((r) => String(r) === sp.days) ?? 30;
   const client = clients.find((c) => c.slug === sp.client);
-  const stats = await clickStats(days, client?.id, visibleClientIds(user));
+  const allowed = visibleClientIds(user);
+  const stores = await clickedStores(days, client?.id, allowed);
+  const store = stores.find((s) => s.slug === sp.store);
+  // the click-by-click list can narrow to one Madrid day of the period (?dia=YYYY-MM-DD, «Hoy», «Ayer»)
+  const today = madridToday().iso;
+  const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  const day = typeof sp.dia === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.dia) ? sp.dia : undefined;
+  const [stats, log] = await Promise.all([
+    clickStats(days, client?.id, allowed, store?.id),
+    clickLog({ days, clientId: client?.id, allowed, storeId: store?.id, day }),
+  ]);
 
   const change = stats.previous ? Math.round(((stats.total - stats.previous) / stats.previous) * 100) : null;
-  const filters = { tab: "clics", ...(client && { client: client.slug }) };
+  const filters = { tab: "clics", ...(client && { client: client.slug }), ...(store && { store: store.slug }) };
+  const dayLabel = (d: string) => (d === today ? "hoy" : d === yesterday ? "ayer" : `el ${Number(d.slice(8))}/${Number(d.slice(5, 7))}`);
   // origins with a label of their own ("Ficha de chollo"); a campaign's own word (?o=seo, utm_source=newsletter) as written
   const bySource: ClickRow[] = stats.bySource.map((r, i) => ({ id: i, slug: r.source, name: SOURCE_LABEL[r.source] ?? r.source, clicks: r.clicks }));
   // how the readers reached CuponLab (Google, Bing, ChatGPT…), see src/lib/channel.ts
   const byChannel: ClickRow[] = stats.byChannel.map((r, i) => ({ id: i, slug: r.channel, name: CHANNEL_LABEL[r.channel] ?? r.channel, clicks: r.clicks }));
 
   const kpis = [
-    { label: `Clics (${days} días)`, value: stats.total.toLocaleString("es-ES"), note: client ? client.name : "Todos los medios" },
+    { label: `Clics (${days} días)`, value: stats.total.toLocaleString("es-ES"), note: [client ? client.name : "Todos los medios", store?.name].filter(Boolean).join(" · ") },
     {
       label: "Frente al periodo anterior",
       value: change === null ? "—" : `${change > 0 ? "▲ +" : change < 0 ? "▼ " : ""}${change}%`,
@@ -105,8 +118,22 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
               submitOnClear
             />
           </div>
+          <div className="flex w-60 flex-col gap-1 text-xs text-neutral-500">
+            <span aria-hidden="true">Tienda</span>
+            <Combobox
+              name="store"
+              label="Tienda"
+              defaultValue={store?.slug ?? ""}
+              placeholder="Todas las tiendas"
+              allLabel="Todas las tiendas"
+              searchPlaceholder="Buscar tienda…"
+              emptyText="Ninguna tienda con clics en este periodo."
+              options={stores.map((s) => ({ value: s.slug, label: `${s.name} (${s.clicks.toLocaleString("es-ES")})` }))}
+              submitOnClear
+            />
+          </div>
           <button className="min-h-10 rounded-md border border-neutral-300 px-3 text-sm dark:border-neutral-700">Filtrar</button>
-          {(client || days !== 30) && <ClearFilters href="/panel/estadisticas?tab=clics" />}
+          {(client || store || day || days !== 30) && <ClearFilters href="/panel/estadisticas?tab=clics" />}
         </form>
         {user.role === "admin" && <a href="/api/export/clicks" download className={`${btnSecondaryCls} ml-auto`}>Exportar CSV</a>}
       </div>
@@ -131,6 +158,30 @@ export async function ClicksTab({ user, sp }: { user: User; sp: Record<string, s
         <BreakdownTable title="Por tienda" rows={stats.byStore} hrefFor={(r) => `/panel/stores/${r.slug}`} />
         <BreakdownTable title="Por origen" rows={bySource} />
         <BreakdownTable title="Por canal de llegada" rows={byChannel} />
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <nav aria-label="Día de la lista" className="flex flex-wrap items-center gap-1 text-sm">
+          {[{ label: `Últimos ${days} días`, dia: undefined }, { label: "Hoy", dia: today }, { label: "Ayer", dia: yesterday }].map((o) => (
+            <Link
+              key={o.label}
+              href={{ query: { ...filters, days, ...(o.dia && { dia: o.dia }) }, hash: "click-log" }}
+              aria-current={day === o.dia ? "true" : undefined}
+              className={`flex min-h-10 items-center rounded-md px-3 ${day === o.dia ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "border border-neutral-300 dark:border-neutral-700"}`}
+            >
+              {o.label}
+            </Link>
+          ))}
+          <form className="flex items-center gap-2">
+            {Object.entries({ ...filters, days }).map(([k, v]) => <input key={k} type="hidden" name={k} value={String(v)} />)}
+            <label className="flex items-center gap-2 text-neutral-600 dark:text-neutral-400">
+              Otro día
+              <input type="date" name="dia" defaultValue={day ?? ""} max={today} className="min-h-10 rounded-md border border-neutral-300 bg-transparent px-2 dark:border-neutral-700" />
+            </label>
+            <button className="min-h-10 rounded-md border border-neutral-300 px-3 dark:border-neutral-700">Ver</button>
+          </form>
+        </nav>
+        <ClickLog rows={log.rows} total={log.total} scope={`${day ? dayLabel(day) : `en los últimos ${days} días`}${store ? ` en ${store.name}` : ""}${client ? ` de ${client.name}` : ""}`} />
       </div>
 
       <section aria-labelledby="top" className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">

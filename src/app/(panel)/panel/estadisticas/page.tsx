@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { siteUrl } from "@/lib/site-text";
+import { madridToday, siteUrl } from "@/lib/site-text";
 import { io } from "next/cache";
 import { cardCls, PageHeader } from "@/app/ui";
 import { canEdit, requireUser } from "@/lib/auth";
@@ -30,12 +30,12 @@ function Delta({ cur, prev, lowerIsBetter = false }: { cur: number | null; prev:
   return <span className={`font-semibold ${better ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"}`}>{better ? "▲" : "▼"} {txt}</span>;
 }
 
-function Kpi({ label, value, cur, prev, src, lowerIsBetter }: { label: string; value: string; cur: number | null; prev: number | null; src: string; lowerIsBetter?: boolean }) {
+function Kpi({ label, value, cur, prev, src, href, lowerIsBetter }: { label: string; value: string; cur: number | null; prev: number | null; src: string; href?: string; lowerIsBetter?: boolean }) {
   return (
     <div className={`${cardCls} flex flex-col gap-1.5 !p-4`}>
       <span className="text-sm text-neutral-500">{label}</span>
       <span className="text-2xl font-bold tabular-nums">{value}</span>
-      <span className="flex flex-wrap gap-x-1 text-xs"><Delta cur={cur} prev={prev} lowerIsBetter={lowerIsBetter} /><span className="text-neutral-500">{src}</span></span>
+      <span className="flex flex-wrap gap-x-1 text-xs"><Delta cur={cur} prev={prev} lowerIsBetter={lowerIsBetter} />{href ? <Link href={href} className="text-blue-700 hover:underline dark:text-blue-400">{src}</Link> : <span className="text-neutral-500">{src}</span>}</span>
     </div>
   );
 }
@@ -184,6 +184,13 @@ function OriginTable({ id, title, note, rows, labels, awin }: { id: string; titl
   );
 }
 
+// The «Clics a tiendas» card opens the clicks one by one for the same period (Ayer: that day only)
+function clicksHref(days: number): string {
+  if (days !== 1) return `/panel/estadisticas?tab=clics&days=${days === 7 ? 7 : 30}#click-log`;
+  const yesterday = new Date(Date.parse(`${madridToday().iso}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  return `/panel/estadisticas?tab=clics&days=7&dia=${yesterday}#click-log`;
+}
+
 const STATUS_LABEL: Record<string, string> = { pending: "Pendiente", approved: "Aprobada", declined: "Rechazada", deleted: "Borrada", bonus: "Bonus" };
 const money = (v: number, currency: string) => v.toLocaleString("es-ES", { style: "currency", currency: /^[A-Z]{3}$/.test(currency) ? currency : "EUR" });
 const saleTime = (d: Date) => new Date(d).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" });
@@ -319,7 +326,7 @@ export default async function StatsPage({ searchParams }: PageProps<"/panel/esta
         <Kpi label="Visitas desde IA" value={s.cur.aiVisits == null ? "—" : n(s.cur.aiVisits)} cur={s.cur.aiVisits} prev={s.prev.aiVisits} src="GA4" />
         <Kpi label="Lecturas en directo" value={s.cur.liveReads == null ? "—" : n(s.cur.liveReads)} cur={s.cur.liveReads} prev={s.prev.liveReads} src="ChatGPT-User y otros" />
         <Kpi label="Consultas al MCP" value={s.cur.mcpCalls == null ? "—" : n(s.cur.mcpCalls)} cur={s.cur.mcpCalls} prev={s.prev.mcpCalls} src="/mcp" />
-        <Kpi label="Clics a tiendas" value={n(s.cur.clicks)} cur={s.cur.clicks} prev={s.prev.clicks} src="/go/…" />
+        <Kpi label="Clics a tiendas" value={n(s.cur.clicks)} cur={s.cur.clicks} prev={s.prev.clicks} src="Ver uno a uno" href={clicksHref(days)} />
         <Kpi label="Códigos copiados" value={n(s.cur.copies)} cur={s.cur.copies} prev={s.prev.copies} src="Copiar código" />
         <Kpi label="Comisiones" value={eur(s.cur.earned)} cur={s.cur.earned} prev={s.prev.earned} src="Awin" />
       </section>
