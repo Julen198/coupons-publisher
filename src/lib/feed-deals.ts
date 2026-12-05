@@ -4,6 +4,8 @@
 
 // A product under this isn't worth a deal of its own: the commission on it is cents
 export const MIN_PRICE = 50;
+// Above this it's a server, a 115" TV or a firewall: not what readers of a deals site buy (PcComponentes lists them)
+export const MAX_PRICE = 3000;
 // The drop that makes a deal: at least 15 % under the reference price
 export const MIN_DROP = 0.15;
 // How far back «antes» looks (art. 20 LOCM, the Omnibus rule: the lowest price of the 30 days before the drop)
@@ -138,7 +140,7 @@ const percentOff = (price: number, was: number) => Math.round((1 - price / was) 
 // When a product's price today is a deal. With 30 days of our own history only that history counts (never the feed's
 // «old price»); before that, the feed's old price can only send it to review.
 export function dealDecision(d: DealInput): Deal | null {
-  if (d.price < MIN_PRICE) return null;
+  if (d.price < MIN_PRICE || d.price > MAX_PRICE) return null;
   const tracked = d.firstSeen <= addDays(d.today, -LOOKBACK_DAYS);
   if (tracked) {
     if (d.lowest30 === null || d.price > d.lowest30 * (1 - MIN_DROP)) return null;
@@ -152,19 +154,130 @@ const COLOURS = new Set([
   "negro", "negra", "blanco", "blanca", "azul", "rojo", "roja", "verde", "gris", "plata", "plateado", "oro", "dorado",
   "rosa", "morado", "lila", "amarillo", "naranja", "beige", "marron", "titanio", "grafito", "crema", "violeta", "burdeos",
   "black", "white", "blue", "red", "green", "grey", "gray", "silver", "gold", "pink", "purple", "graphite", "titanium",
+  "cyan", "sky", "sunrise", "dawn", "midnight", "navy", "mint", "lavender", "ivory", "coral", "cream",
 ]);
 
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
-// Colours and sizes of one product share a key, so a catalogue's 12 variants make one deal: the EAN when there is one,
-// else the name up to its first " - ", "," or "(", without «talla …» and colour words
-export function variantKey(p: { ean: string; name: string }): string {
-  const ean = p.ean.replace(/\D/g, "");
-  if (ean.length >= 8) return `ean:${ean}`;
+// Colours, sizes and flavours of one product share a key, so a catalogue's 12 variants make one deal: the name up to
+// its first " - ", "," or "(", without «talla …» and colour words. (Not the EAN: every size has its own.)
+export function variantKey(p: { name: string }): string {
   const words = fold(p.name)
     .split(/\s[-–]\s|,|\(/)[0]
     .replace(/\btalla\s+\S+/g, "")
     .split(/[^a-z0-9]+/)
     .filter((w) => w && !COLOURS.has(w));
-  return `name:${words.join(" ")}`;
+  return words.join(" ");
+}
+
+// ---- reading Awin's catalogues (Create-a-Feed): the feed list, the download address and one row
+
+// Zero-width spaces, word joiners, soft hyphens and the braille blank some feeds pad names with
+const INVISIBLE = /[­​-‍⁠⠀﻿]/g;
+
+// "Lavavajillas … Blanco DW80H73YBFZU1 ​ ⠀​​, Blanco" → "Lavavajillas … Blanco DW80H73YBFZU1": invisible padding goes, and
+// a ", <colour>" tail the name already says before it
+export function cleanProductName(raw: string): string {
+  const s = raw.replace(INVISIBLE, " ").replace(/\s+/g, " ").trim();
+  const tail = s.match(/^(.*?)\s*,\s*([^,]{1,30})$/);
+  if (tail && fold(` ${tail[1]} `).includes(` ${fold(tail[2])}`)) return tail[1].replace(/[\s,]+$/, "");
+  return s;
+}
+
+export interface FeedProduct {
+  id: string; // Awin's product id (aw_product_id): stable across runs
+  name: string;
+  url: string; // the product page on the store's site (the tracked link is built from it, like any Awin coupon)
+  image: string;
+  price: number;
+  old: number | null; // the store's recommended or previous price, as it says it
+  ean: string;
+}
+
+const YES = new Set(["1", "yes", "true", "in stock", "instock", "in_stock"]);
+const https = (u: string | undefined) => {
+  const s = (u ?? "").trim();
+  return s.startsWith("https://") && URL.canParse(s) ? s : "";
+};
+
+// One row of the CSV (keys = header names) → a product on sale today in euros with an https link, or null
+export function productOfRow(row: Readonly<Record<string, string | undefined>>): FeedProduct | null {
+  const id = (row.aw_product_id ?? "").trim();
+  const price = parsePrice(row.search_price || row.store_price || row.display_price || "");
+  const url = https(row.merchant_deep_link);
+  const currency = (row.currency ?? "").trim();
+  const inStock = YES.has((row.in_stock ?? "").trim().toLowerCase()) && (row.is_for_sale ?? "").trim() !== "0";
+  const name = cleanProductName(row.product_name ?? "");
+  if (!id || !price || !url || !name || !inStock || (currency && currency !== "EUR")) return null;
+  return {
+    id,
+    name,
+    url,
+    image: https(row.merchant_image_url) || https(row.aw_image_url),
+    price,
+    old: parsePrice(row.rrp_price ?? "") ?? parsePrice(row.product_price_old ?? ""),
+    ean: (row.ean || row.product_GTIN || "").replace(/\D/g, ""),
+  };
+}
+
+export interface FeedToRead {
+  advertiserId: string;
+  feedId: string;
+  products: number;
+}
+
+// The feed list (ui.awin.com/productdata-darwin-download/publisher/<id>/<key>/1/feedList, one row per feed) → the feeds
+// worth reading: joined, Spanish, for Spain, in Awin's CSV format, of the chosen advertisers, not bigger than maxProducts
+export function feedsToRead(rows: readonly Readonly<Record<string, string | undefined>>[], advertisers: ReadonlySet<string>, maxProducts: number): FeedToRead[] {
+  return rows.flatMap((r) => {
+    const advertiserId = (r["Advertiser ID"] ?? "").trim();
+    const feedId = (r["Feed ID"] ?? "").trim();
+    const products = Number(r["No of products"] ?? 0);
+    const ok = advertisers.has(advertiserId) && /^\d+$/.test(feedId) && r["Membership Status"] === "active" && r.Language === "Spanish"
+      && r["Primary Region"] === "ES" && r["Datafeed Format"] === "Awin" && products > 0 && products <= maxProducts;
+    return ok ? [{ advertiserId, feedId, products }] : [];
+  });
+}
+
+// What the reader needs, nothing else (a catalogue is never copied: see feed-sync.ts)
+const COLUMNS = ["aw_product_id", "product_name", "merchant_deep_link", "search_price", "store_price", "display_price", "rrp_price",
+  "product_price_old", "in_stock", "is_for_sale", "currency", "merchant_image_url", "aw_image_url", "ean", "product_GTIN"];
+
+const SAFE = /^[A-Za-z0-9]+$/;
+
+// Download address of one feed: gzipped CSV, comma-separated, adult products left out
+export function feedUrl(key: string, feedId: string): string {
+  if (!SAFE.test(key) || !SAFE.test(feedId)) throw new Error("Clave o feed de Awin con caracteres no válidos");
+  return `https://productdata.awin.com/datafeed/download/apikey/${key}/language/es/fid/${feedId}/columns/${COLUMNS.join(",")}/format/csv/delimiter/%2C/compression/gzip/adultcontent/0/`;
+}
+
+export function feedListUrl(publisherId: string, key: string): string {
+  if (!SAFE.test(key) || !/^\d+$/.test(publisherId)) throw new Error("Publisher ID o clave de Awin no válidos");
+  return `https://ui.awin.com/productdata-darwin-download/publisher/${publisherId}/${key}/1/feedList`;
+}
+
+export interface DealFields {
+  title: string;
+  discount: string;
+  description: string;
+  review: "" | "pending";
+  review_reason: string;
+}
+
+const dmy = (isoDay: string) => isoDay.split("-").reverse().join("/");
+
+// The coupon's text. «Antes» is only ever the lowest price of the previous 30 days we saw ourselves; the store's own
+// figure is shown for what it is, its recommended price, and that deal waits for an editor.
+export function dealFields(p: FeedProduct, deal: Deal, storeName: string, today: string): DealFields {
+  const checked = `Precio comprobado en su catálogo el ${dmy(today)}.`;
+  const base = { title: dealTitle(p.name, p.price), discount: `${deal.percent}%` };
+  if (deal.publish === "auto") {
+    return { ...base, description: `Precio más bajo en ${storeName} en los 30 días anteriores: ${euros(deal.was)}. ${checked}`, review: "", review_reason: "" };
+  }
+  return {
+    ...base,
+    description: `PVP recomendado por ${storeName}: ${euros(deal.was)}. ${checked}`,
+    review: "pending",
+    review_reason: "Chollo del catálogo sin 30 días de historial propio: el «antes» es el PVP recomendado de la tienda. Publícalo solo si el precio es bueno de verdad.",
+  };
 }

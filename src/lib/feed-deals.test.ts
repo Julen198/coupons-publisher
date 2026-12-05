@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { csvRecords, dealDecision, dealTitle, euros, lowestBefore, parsePrice, variantKey, MIN_PRICE } from "./feed-deals.ts";
+import {
+  cleanProductName, csvRecords, dealDecision, dealFields, dealTitle, euros, feedUrl, feedsToRead, lowestBefore, parsePrice, productOfRow, variantKey, MIN_PRICE,
+} from "./feed-deals.ts";
 
 async function* chunks(...parts: string[]) {
   for (const p of parts) yield p;
@@ -74,6 +76,7 @@ test("dealDecision: with 30 days of our own history, a drop of 15 % or more publ
   assert.deepEqual(dealDecision({ ...base, price: 400, lowest30: 500 }), { publish: "auto", was: 500, percent: 20 });
   assert.equal(dealDecision({ ...base, price: 430, lowest30: 500 }), null); // 14 %
   assert.equal(dealDecision({ ...base, price: 40, lowest30: 60 }), null); // under MIN_PRICE
+  assert.equal(dealDecision({ ...base, price: 19_332, lowest30: 46_000 }), null); // over MAX_PRICE: not a consumer deal
   assert.ok(MIN_PRICE >= 40);
 });
 
@@ -86,11 +89,75 @@ test("dealDecision: without 30 days of history only the feed's own old price can
   assert.equal(dealDecision({ ...base, price: 100, feedOld: 1500 }), null);
 });
 
-test("variantKey groups colours and sizes of the same product, or the same EAN", () => {
-  assert.equal(variantKey({ ean: "8806095123456", name: "Galaxy S26 Ultra 256GB Negro" }), "ean:8806095123456");
-  const black = variantKey({ ean: "", name: "Galaxy S26 Ultra 256GB - Negro" });
-  assert.equal(variantKey({ ean: "", name: "Galaxy S26 Ultra 256GB, Azul titanio" }), black);
-  assert.equal(variantKey({ ean: "", name: "Galaxy S26 Ultra 256GB (Plata)" }), black);
-  assert.equal(variantKey({ ean: "", name: "Zapatillas Air Max 90 Blanco Talla 42" }), variantKey({ ean: "", name: "Zapatillas Air Max 90 Negro Talla 44" }));
-  assert.notEqual(variantKey({ ean: "", name: "Galaxy S26 Ultra 256GB" }), variantKey({ ean: "", name: "Galaxy S26 Ultra 512GB" }));
+test("variantKey groups colours, sizes and flavours of the same product, whatever their EAN", () => {
+  const black = variantKey({ name: "Galaxy S26 Ultra 256GB - Negro" });
+  assert.equal(variantKey({ name: "Galaxy S26 Ultra 256GB, Azul titanio" }), black);
+  assert.equal(variantKey({ name: "Galaxy S26 Ultra 256GB (Plata)" }), black);
+  assert.equal(variantKey({ name: "Zapatillas Air Max 90 Blanco Talla 42" }), variantKey({ name: "Zapatillas Air Max 90 Negro Talla 44" }));
+  assert.equal(variantKey({ name: "HONOR Magic8 Pro Sky Cyan" }), variantKey({ name: "HONOR Magic8 Pro Black" }));
+  assert.notEqual(variantKey({ name: "Galaxy S26 Ultra 256GB" }), variantKey({ name: "Galaxy S26 Ultra 512GB" }));
+});
+
+
+test("cleanProductName drops invisible characters and a colour the name already says", () => {
+  assert.equal(
+    cleanProductName("Samsung Lavavajillas Bespoke AI 60cm Blanco DW80H73YBFZU1 ​ ⠀​​, Blanco"),
+    "Samsung Lavavajillas Bespoke AI 60cm Blanco DW80H73YBFZU1",
+  );
+  assert.equal(cleanProductName("Galaxy A17 5G Card Slot Case - Black, Black"), "Galaxy A17 5G Card Slot Case - Black");
+  assert.equal(cleanProductName("Galaxy Buds4, Blanco"), "Galaxy Buds4, Blanco");
+});
+
+const row = (over: Record<string, string> = {}) => ({
+  aw_product_id: "44804498097", product_name: "Galaxy Tab S10 FE, Gris", merchant_deep_link: "https://www.samsung.com/es/tablets/x/",
+  search_price: "413.10", rrp_price: "609.00", product_price_old: "", in_stock: "1", is_for_sale: "1", currency: "EUR",
+  merchant_image_url: "https://images.samsung.com/x.png", aw_image_url: "https://images2.productserve.com/?url=x", ean: "", product_GTIN: "", ...over,
+});
+
+test("productOfRow reads a product that can be sold today, in euros, with a link on https", () => {
+  assert.deepEqual(productOfRow(row()), {
+    id: "44804498097", name: "Galaxy Tab S10 FE, Gris", url: "https://www.samsung.com/es/tablets/x/", image: "https://images.samsung.com/x.png",
+    price: 413.1, old: 609, ean: "",
+  });
+  assert.equal(productOfRow(row({ in_stock: "0" })), null);
+  assert.equal(productOfRow(row({ is_for_sale: "0" })), null);
+  assert.equal(productOfRow(row({ currency: "GBP" })), null);
+  assert.equal(productOfRow(row({ merchant_deep_link: "http://www.samsung.com/x" })), null);
+  assert.equal(productOfRow(row({ search_price: "" })), null);
+  assert.equal(productOfRow(row({ aw_product_id: "" })), null);
+  assert.equal(productOfRow(row({ rrp_price: "", product_price_old: "650" }))?.old, 650);
+  assert.equal(productOfRow(row({ merchant_image_url: "" }))?.image, "https://images2.productserve.com/?url=x");
+  assert.equal(productOfRow(row({ ean: "", product_GTIN: "8806095123456" }))?.ean, "8806095123456");
+});
+
+test("feedsToRead keeps the active Spanish feeds in Awin format of the chosen advertisers, under the size cap", () => {
+  const f = (o: Record<string, string>) => ({ "Advertiser ID": "21707", "Feed ID": "53975", "Membership Status": "active", Language: "Spanish", "Primary Region": "ES", "Datafeed Format": "Awin", "No of products": "803", ...o });
+  const rows = [f({}), f({ "Advertiser ID": "1" }), f({ "Feed ID": "2", Language: "Portuguese" }), f({ "Feed ID": "3", "Membership Status": "notjoined" }),
+    f({ "Feed ID": "4", "Datafeed Format": "Google" }), f({ "Feed ID": "5", "No of products": "900000" }), f({ "Feed ID": "6", "Primary Region": "DE" })];
+  assert.deepEqual(feedsToRead(rows, new Set(["21707"]), 250_000), [{ advertiserId: "21707", feedId: "53975", products: 803 }]);
+});
+
+test("feedUrl asks for the columns the reader uses, gzipped CSV, and never carries an unsafe key", () => {
+  const u = feedUrl("abc123", "53975");
+  assert.ok(u.startsWith("https://productdata.awin.com/datafeed/download/apikey/abc123/language/es/fid/53975/columns/"));
+  for (const c of ["aw_product_id", "product_name", "merchant_deep_link", "search_price", "rrp_price", "in_stock", "merchant_image_url", "ean"]) assert.ok(u.includes(c), c);
+  assert.ok(u.endsWith("/format/csv/delimiter/%2C/compression/gzip/adultcontent/0/"));
+  assert.throws(() => feedUrl("abc/../x", "1"));
+  assert.throws(() => feedUrl("abc", "1/2"));
+});
+
+test("dealFields: the price in the title, the drop in the badge, and «antes» said the way the law asks", () => {
+  const p = { id: "1", name: "Galaxy Tab S10 FE, Gris", url: "", image: "", price: 413.1, old: 609, ean: "" };
+  const auto = dealFields(p, { publish: "auto", was: 499, percent: 17 }, "Samsung", "2026-12-05");
+  assert.deepEqual(auto, {
+    title: "Galaxy Tab S10 FE, Gris por 413,10 €",
+    discount: "17%",
+    description: "Precio más bajo en Samsung en los 30 días anteriores: 499 €. Precio comprobado en su catálogo el 05/12/2026.",
+    review: "",
+    review_reason: "",
+  });
+  const review = dealFields(p, { publish: "review", was: 609, percent: 32 }, "Samsung", "2026-12-05");
+  assert.equal(review.description, "PVP recomendado por Samsung: 609 €. Precio comprobado en su catálogo el 05/12/2026.");
+  assert.equal(review.review, "pending");
+  assert.match(review.review_reason, /PVP recomendado/);
 });
