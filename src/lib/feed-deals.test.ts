@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cleanProductName, csvRecords, dealDecision, dealFields, dealTitle, euros, feedUrl, feedsToRead, lowestBefore, parsePrice, productOfRow, variantKey, MIN_PRICE,
+  cleanProductName, csvRecords, dealDecision, dealToday, DEAL_DAYS, dealFields, dealTitle, euros, feedUrl, feedsToRead, lowestBefore, parsePrice, productOfRow, variantKey, MIN_PRICE,
 } from "./feed-deals.ts";
 
 async function* chunks(...parts: string[]) {
@@ -160,4 +160,38 @@ test("dealFields: the price in the title, the drop in the badge, and «antes» s
   assert.equal(review.description, "PVP recomendado por Samsung: 609 €. Precio comprobado en su catálogo el 05/12/2026.");
   assert.equal(review.review, "pending");
   assert.match(review.review_reason, /PVP recomendado/);
+});
+
+test("dealToday: a drop stays a deal the days after (the 30 days count back from the day it dropped), for DEAL_DAYS", () => {
+  const changes = [{ day: "2026-10-01", price: 500 }, { day: "2026-12-04", price: 400 }];
+  const at = (today: string) => dealToday({ changes, firstSeen: "2026-10-01", price: 400, feedOld: null, today });
+  assert.deepEqual(at("2026-12-04"), { publish: "auto", was: 500, percent: 20 });
+  assert.deepEqual(at("2026-12-05"), { publish: "auto", was: 500, percent: 20 });
+  assert.deepEqual(at("2026-12-18"), { publish: "auto", was: 500, percent: 20 });
+  assert.equal(at("2026-12-19"), null); // held 15 days: that's its price now, not a deal
+  assert.equal(DEAL_DAYS, 14);
+});
+
+test("dealToday: a dip under the floor still counts as the lowest, so 80 → 45 → 60 is no deal", () => {
+  const changes = [{ day: "2026-10-01", price: 80 }, { day: "2026-11-20", price: 45 }, { day: "2026-12-05", price: 60 }];
+  assert.equal(dealToday({ changes, firstSeen: "2026-10-01", price: 60, feedOld: null, today: "2026-12-05" }), null);
+});
+
+test("dealToday: we must have watched the whole 30 days before the drop", () => {
+  const changes = [{ day: "2026-11-20", price: 500 }, { day: "2026-12-04", price: 400 }];
+  assert.equal(dealToday({ changes, firstSeen: "2026-11-20", price: 400, feedOld: null, today: "2026-12-05" }), null);
+  assert.equal(dealToday({ changes, firstSeen: "2026-11-20", price: 400, feedOld: 520, today: "2026-12-05" })?.publish, "review");
+});
+
+test("dealToday: a price that hasn't moved in a month is never a deal of ours", () => {
+  assert.equal(dealToday({ changes: [], firstSeen: "2026-09-01", price: 400, feedOld: null, today: "2026-12-05" }), null);
+});
+
+test("dealTitle cuts a very long name at a word, keeping the price", () => {
+  const long = "HONOR MagicBook 16 2026, Pantalla 16 con certificación SGS, Intel Core Ultra 5 325, 47 TOPS AI, 512GB SSD, Windows 11, 1,64Kg, Batería de 80 Wh";
+  const t = dealTitle(long, 849);
+  assert.ok(t.endsWith(" por 849 €"));
+  assert.ok(t.length <= 120, String(t.length));
+  assert.ok(t.startsWith("HONOR MagicBook 16 2026, Pantalla 16"));
+  assert.ok(!/[\s,]$/.test(t.replace(/ por 849 €$/, "")), "no comma or space left before «por»");
 });

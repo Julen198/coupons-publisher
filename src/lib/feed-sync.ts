@@ -9,10 +9,10 @@ import { sql } from "./db";
 import { logActivity } from "./activity";
 import { madridToday } from "./site-text.ts";
 import {
-  csvRecords, dealDecision, dealFields, feedListUrl, feedsToRead, feedUrl, lowestBefore, productOfRow, MIN_PRICE,
+  csvRecords, dealFields, dealToday, feedListUrl, feedsToRead, feedUrl, productOfRow,
   type Deal, type FeedProduct, type FeedToRead, type PriceChange,
 } from "./feed-deals.ts";
-import { planDeals, type LiveFeedDeal } from "./feed-plan.ts";
+import { planDeals, FEED_DEAL_PREFIX, type LiveFeedDeal } from "./feed-plan.ts";
 import { FEED_SQL } from "./feed-schema.ts";
 
 
@@ -25,7 +25,7 @@ const MAX_PRODUCTS = 250_000;
 // The cron's function has 800 s: no new feed starts after this
 const BUDGET_MS = 700_000;
 const CHUNK = 1000;
-const PREFIX = "feedawin:";
+const PREFIX = FEED_DEAL_PREFIX;
 // ponytail: review_reason of a deal this sync archived (price back up, sold out, gone): one an editor archived lacks it,
 // and only ours come back when the product is a deal again. A column of its own if anything else needs to tell them apart.
 const SYNC_ARCHIVED = "feed: retirado por la sincronización";
@@ -33,7 +33,7 @@ const SYNC_ARCHIVED = "feed: retirado por la sincronización";
 export interface FeedRun {
   store: string;
   feedId: string;
-  read: number; // products in stock, priced in euros, over MIN_PRICE
+  read: number; // products on sale today, priced in euros
   added: number; // products seen for the first time
   repriced: number;
   created: number;
@@ -117,7 +117,8 @@ async function* chunksOf(stream: ReadableStream<string>) {
   }
 }
 
-// The feed's products, streamed: gzip → text → CSV records → products worth tracking (over MIN_PRICE)
+// The feed's products, streamed: gzip → text → CSV records → every product on sale. Cheap ones too: a dip under
+// MIN_PRICE must still count as the lowest price, or 80 → 45 → 60 would read as a drop from 80.
 async function readProducts(url: string): Promise<Map<string, FeedProduct>> {
   const r = await fetch(url, { signal: AbortSignal.timeout(BUDGET_MS) });
   if (!r.ok || !r.body) throw new Error(`Awin respondió ${r.status} al descargar el feed`);
@@ -130,7 +131,7 @@ async function readProducts(url: string): Promise<Map<string, FeedProduct>> {
       continue;
     }
     const p = productOfRow(Object.fromEntries(header.map((h, i) => [h, rec[i]])));
-    if (p && p.price >= MIN_PRICE) products.set(p.id, p);
+    if (p) products.set(p.id, p);
   }
   if (!header) throw new Error("el feed llegó vacío");
   return products;
@@ -185,8 +186,8 @@ async function savePrices(merchantId: string, products: ReadonlyMap<string, Feed
   return { added: fresh.length, repriced: moved.length, firstSeen };
 }
 
-// Today's deals. Our own history only matters for products whose price moved in the last 30 days (one that didn't move
-// has today's price as its lowest): only those are read back.
+// Today's deals. A product whose price didn't move in the last 31 days has no deal of ours (DEAL_DAYS is shorter), so
+// only the history of products that moved is read back; the rest are judged on the feed's own old price alone.
 async function decide(merchantId: string, products: ReadonlyMap<string, FeedProduct>, firstSeen: ReadonlyMap<string, string>, today: string) {
   const rows = await sql()<{ product_id: string; day: string; price: string }[]>`
     SELECT product_id, day::text AS day, price::text AS price FROM feed_prices
@@ -196,9 +197,7 @@ async function decide(merchantId: string, products: ReadonlyMap<string, FeedProd
   for (const r of rows) history.set(r.product_id, [...(history.get(r.product_id) ?? []), { day: r.day, price: Number(r.price) }]);
   const deals = new Map<string, Deal>();
   for (const p of products.values()) {
-    const changes = history.get(p.id);
-    const lowest30 = changes ? lowestBefore(changes, today) : p.price;
-    const deal = dealDecision({ today, firstSeen: firstSeen.get(p.id) ?? today, price: p.price, lowest30, feedOld: p.old });
+    const deal = dealToday({ changes: history.get(p.id) ?? [], firstSeen: firstSeen.get(p.id) ?? today, price: p.price, feedOld: p.old, today });
     if (deal) deals.set(p.id, deal);
   }
   return deals;

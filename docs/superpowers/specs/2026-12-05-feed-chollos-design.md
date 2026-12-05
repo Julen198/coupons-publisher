@@ -28,36 +28,40 @@ reales nosotros.
    dice qué anunciantes tienen feed, cuántos productos y su enlace de descarga.
 3. **Leer las webs de las tiendas.** Descartado: frágil, sin enlace de afiliado, problemas legales.
 
-## Cómo funciona (cron diario `/api/feeds/cron`)
+## Cómo funciona (cron diario `/api/feeds/cron`, 04:20 UTC)
 
-1. Lee `feedList` de cada cuenta de Awin nuestra con clave de feeds; se queda con los feeds activos en español de las
-   tiendas elegidas (`stores.network = 'awin'`, `merchant_id` = anunciante).
-2. Descarga cada feed en streaming (gzip → texto → CSV por líneas, sin cargarlo entero). Por fila: en stock, precio ≥
-   50 €, URL en el dominio de la tienda.
-3. Estado de precios, no catálogo: `feed_products` (tienda, id de producto, precio actual, primera vez visto, última
-   vez visto) y `feed_prices` (una fila solo cuando el precio cambia). Mínimo 30 días = el menor entre los precios que
-   rigieron en los 30 días anteriores a hoy.
-4. Regla de chollo:
-   - **Con historial** (producto visto hace ≥ 30 días): precio ≤ 85 % del mínimo de 30 días → se publica solo.
-   - **Sin historial**: el precio anterior del feed es ≥ 15 % más alto → va a revisión (`review = 'pending'`), con la
-     nota «precio anterior según la tienda, sin historial propio».
+1. Lee la lista de feeds (`feedList`) con `AWIN_FEED_KEY` (clave de Create-a-Feed de la cuenta 324419, la de Runnea, la
+   misma que usa `mp_queue`) y `AWIN_FEED_PUBLISHER_ID`. Se queda con los feeds activos, en español, para ES, formato
+   Awin, ≤ 250k productos, de los anunciantes elegidos: Samsung, Honor, PcComponentes, Myprotein, Aosom, JD Sports y
+   Atmosfera Sport (`FEED_ADVERTISERS`). Fnac y El Corte Inglés (300-500k productos por feed) quedan fuera.
+2. Descarga cada feed en streaming (gzip → texto → CSV). Una tienda con varios feeds (Honor) se lee entera antes de
+   planificar. Probado el 2026-12-05: las 7 tiendas en ~15 s, ≤ 60 MB de memoria.
+3. Estado de precios, no catálogo: `feed_products` (precio actual, primer día visto) y `feed_prices` (una fila por
+   cambio). Se guardan todos los productos a la venta, también los baratos, para que 80 → 45 → 60 no parezca chollo.
+4. Regla de chollo (`dealToday`), solo entre 50 y 3.000 €:
+   - **Con historial**: el precio actual es ≥ 15 % más bajo que el mínimo de los 30 días anteriores **al día en que
+     empezó** ese precio, y lo vimos esos 30 días enteros → se publica solo. Sigue siendo chollo 14 días mientras el
+     precio se mantenga; después es su precio normal y se archiva.
+   - **Sin historial**: el PVP recomendado de la tienda es ≥ 15 % más alto (y no más del triple) → va a revisión
+     (`review = 'pending'`) con el texto «PVP recomendado por <tienda>: X €». Se aprueba o descarta en Panel → Revisión →
+     «Chollos de catálogos».
 5. Oferta = fila de `coupons`: `kind = 'deal'`, `source = 'awin'`, `external_id = 'feedawin:<id de producto>'`, título
-   «<producto> por 393,10 €», badge «-18 %», descripción con «Precio más bajo de los últimos 30 días: X €», imagen,
-   `target_url` = enlace del producto en la tienda, `publisher_id` = cuenta que tiene el feed. Mismo `source` que el
-   resto de Awin: el enlace con seguimiento, la auditoría y «la red ya cubre esta tienda» funcionan sin cambios; el
-   archivado del sync de promociones no lo toca (solo mira `awin:%`).
-6. Vida de cada chollo: en cada ejecución se re-precia (título y badge) o se archiva si el precio sube por encima del
-   umbral, se agota o desaparece del feed.
-7. Control: variantes agrupadas (mismo EAN o mismo nombre sin talla/color), sin duplicar una promoción de Awin viva con la
-   misma página, máximo 10 chollos nuevos por tienda y ejecución (los de más % primero). Telegram ya los manda a la cola
-   del admin (Publicar / Descartar), no al canal directamente.
+   «<producto> por 393,10 €» (nombre recortado a 100 caracteres), badge «18%», descripción con «Precio más bajo en
+   <tienda> en los 30 días anteriores: X €», imagen, `target_url` = página del producto, `publisher_id` = 324419. El
+   enlace con seguimiento, la auditoría y «la red ya cubre esta tienda» funcionan igual que con cualquier cupón de Awin;
+   el archivado del sync de promociones no lo toca (solo mira `awin:%`).
+6. Vida: cada ejecución re-precia los chollos vivos o los archiva (precio de vuelta, agotado, fuera del feed) marcando
+   `review_reason` con «feed: retirado por la sincronización»; solo esos pueden volver. Uno que archiva o descarta un
+   editor no vuelve nunca.
+7. Control: variantes agrupadas por nombre (sin colores ni tallas; el EAN no sirve, cada talla tiene el suyo), sin
+   duplicar una promoción viva con la misma página, máx. 10 nuevos con historial por tienda y ejecución (más % primero)
+   y máx. 10 pendientes por tienda (más euros ahorrados primero: el mayor % suele ser el PVP más inflado).
 
-## Pendiente de confirmar con datos reales
-
-Formato exacto de la URL de descarga y nombres de columnas: se leen de `feedList` y de la cabecera de un feed real
-antes de escribir el lector. Tamaño de los feeds (si alguno pasa de ~200k productos se filtra por categoría).
+**Ojo, día 31:** los chollos aprobados por PVP recomendado pasan a juzgarse con historial propio; los que no tengan una
+bajada real se archivan a la vez.
 
 ## Datos y despliegue
 
-`feed_products`, `feed_prices` en SCHEMA_SQL; el cron los crea si faltan (como campañas). El cron va en `vercel.json`, en
+`feed_products`, `feed_prices` en SCHEMA_SQL (`feed-schema.ts`); el cron los crea si faltan (como campañas). Variables
+en Vercel: `AWIN_FEED_KEY`, `AWIN_FEED_PUBLISHER_ID=324419`; sin ellas el cron responde 200 y no hace nada. El cron va en `vercel.json`, en
 la lista del proxy y en `hosts.test.ts`. Se mide 2-3 semanas: clics y comisiones de `feedawin:%` frente al resto.

@@ -14,6 +14,7 @@ import { generateDealAbout } from "@/lib/ai-content";
 import { AiBudgetError } from "@/lib/ai-budget";
 import { ABOUT_MAX, ABOUT_MIN, aboutOutOfTime, cleanAbout, pickAboutCandidates } from "@/lib/deal-about";
 import { siteCoupons } from "@/lib/public-site";
+import { FEED_DEAL_PREFIX } from "@/lib/feed-plan";
 import type { Store } from "@/lib/db";
 
 // Moderation of what readers contribute. Every action checks the role first and validates its ids.
@@ -53,6 +54,28 @@ export async function rejectShared(f: FormData) {
     console.error("[rejectShared] coupons.review_reason missing, run SCHEMA_SQL", e);
     await sql()`UPDATE coupons SET ${sql()(patch)} WHERE id = ${id} AND shared_by IS NOT NULL AND review = 'pending'`;
   }
+  refresh();
+}
+
+// Catalogue deals (feed-sync.ts) waiting because only the store's recommended price backs them. Publicar puts it on the
+// site; Descartar archives it for good (the sync never brings back a deal archived here).
+export async function publishFeedDeal(f: FormData) {
+  await requireEditor();
+  const id = idOf(f);
+  const rows = await sql()<{ title: string }[]>`
+    UPDATE coupons SET review = '', review_reason = ''
+    WHERE id = ${id} AND external_id LIKE ${`${FEED_DEAL_PREFIX}%`} AND review = 'pending' AND archived = 0
+    RETURNING title`;
+  if (rows[0]) await logActivity(`Publicado chollo de catálogo: ${rows[0].title}`);
+  refresh();
+}
+
+export async function discardFeedDeal(f: FormData) {
+  await requireEditor();
+  const id = idOf(f);
+  await sql()`
+    UPDATE coupons SET archived = 1, review = 'rejected', review_reason = ''
+    WHERE id = ${id} AND external_id LIKE ${`${FEED_DEAL_PREFIX}%`} AND review = 'pending'`;
   refresh();
 }
 

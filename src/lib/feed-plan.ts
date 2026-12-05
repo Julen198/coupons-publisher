@@ -2,6 +2,9 @@
 // are created. Pure (feed-sync.ts reads the database and applies the plan), so the rules test on their own.
 import { variantKey, type Deal, type FeedProduct } from "./feed-deals.ts";
 
+// coupons.external_id of a catalogue deal: "feedawin:<Awin product id>"
+export const FEED_DEAL_PREFIX = "feedawin:";
+
 // New deals backed by our own 30-day history, per store and run: the best drops first, the rest wait for the next run
 export const MAX_NEW_AUTO = 10;
 // Deals waiting for an editor (only the store's recommended price behind them), per store: a short queue gets read
@@ -23,7 +26,7 @@ export interface PlanInput {
   live: readonly LiveFeedDeal[]; // this store's live feed deals
   otherLandings: readonly string[]; // landing pages of the store's other live coupons (the network's own promotions…)
   blocked?: ReadonlySet<string>; // product ids whose feed deal an editor archived: never made again
-  products: ReadonlyMap<string, FeedProduct>; // every product read in this run (in stock, priced, over MIN_PRICE)
+  products: ReadonlyMap<string, FeedProduct>; // every product read in this run (on sale, priced in euros)
   deals: ReadonlyMap<string, Deal>; // product id → deal, for the products whose price is one today
 }
 

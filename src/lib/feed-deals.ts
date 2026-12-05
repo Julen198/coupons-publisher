@@ -12,6 +12,10 @@ export const MIN_DROP = 0.15;
 export const LOOKBACK_DAYS = 30;
 // A feed «old price» this many times the price is a typo or an RRP nobody charges, not a deal
 const MAX_OLD_RATIO = 3;
+// A drop stays a deal this many days while the price holds; after that it is simply the product's price
+export const DEAL_DAYS = 14;
+// Product names past this are cut at a word (Aosom and Honor write whole spec sheets in them)
+const MAX_NAME = 100;
 
 // CSV records as they arrive, chunk by chunk, so a catalogue of hundreds of MB never sits in memory at once.
 // RFC 4180: quoted fields may hold commas, newlines and doubled quotes; CRLF or LF; a BOM and blank lines are skipped.
@@ -99,7 +103,8 @@ export function dealTitle(name: string, price: number): string {
     .trim()
     .replace(/\s*[-–|:]?\s*(?:€\s?\d[\d.,]*|\d[\d.,]*\s?(?:€|EUR))\s*$/i, "")
     .trim();
-  return `${clean} por ${euros(price)}`;
+  const short = clean.length <= MAX_NAME ? clean : clean.slice(0, MAX_NAME).replace(/\s+\S*$/, "").replace(/[\s,;:–-]+$/, "");
+  return `${short} por ${euros(price)}`;
 }
 
 const DAY_MS = 86_400_000;
@@ -121,11 +126,35 @@ export function lowestBefore(changes: readonly PriceChange[], today: string): nu
   return Math.min(...[...(opening ? [opening] : []), ...inside].map((c) => c.price));
 }
 
+export interface PriceHistory {
+  changes: readonly PriceChange[]; // every price change we recorded (feed_prices), any order
+  firstSeen: string;
+  price: number; // today's
+  feedOld: number | null;
+  today: string;
+}
+
+// Today's deal from our own records: the 30 days count back from the day the current price began (so a drop is still
+// a deal the next days, against the same «antes»), and it stays one for DEAL_DAYS while the price holds.
+export function dealToday(h: PriceHistory): Deal | null {
+  const since = [...h.changes].filter((c) => c.day <= h.today).sort((a, b) => a.day.localeCompare(b.day)).at(-1)?.day;
+  const held = since ? since >= addDays(h.today, -DEAL_DAYS) : false;
+  return dealDecision({
+    today: h.today,
+    since: since && held ? since : undefined,
+    firstSeen: h.firstSeen,
+    price: h.price,
+    lowest30: since && held ? lowestBefore(h.changes, since) : null,
+    feedOld: h.feedOld,
+  });
+}
+
 export interface DealInput {
   today: string;
+  since?: string; // the day today's price began (default today); undefined from dealToday when it's held too long
   firstSeen: string; // the day we first read the product in its feed
   price: number;
-  lowest30: number | null; // lowestBefore(...)
+  lowest30: number | null; // lowestBefore(changes, since)
   feedOld: number | null; // the «old price» / RRP the store puts in its own feed
 }
 
@@ -141,7 +170,8 @@ const percentOff = (price: number, was: number) => Math.round((1 - price / was) 
 // «old price»); before that, the feed's old price can only send it to review.
 export function dealDecision(d: DealInput): Deal | null {
   if (d.price < MIN_PRICE || d.price > MAX_PRICE) return null;
-  const tracked = d.firstSeen <= addDays(d.today, -LOOKBACK_DAYS);
+  // we watched the whole 30 days before the price began
+  const tracked = d.firstSeen <= addDays(d.since ?? d.today, -LOOKBACK_DAYS);
   if (tracked) {
     if (d.lowest30 === null || d.price > d.lowest30 * (1 - MIN_DROP)) return null;
     return { publish: "auto", was: d.lowest30, percent: percentOff(d.price, d.lowest30) };

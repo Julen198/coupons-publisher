@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { dismissExpiryReports, publishShared, rejectShared, retireReported, setCommentHidden, setReaderBlocked } from "@/app/actions-community";
+import { discardFeedDeal, dismissExpiryReports, publishFeedDeal, publishShared, rejectShared, retireReported, setCommentHidden, setReaderBlocked } from "@/app/actions-community";
 import { btnCls, btnSecondaryCls, cardCls, fmtDateTime, inputCls, PageHeader } from "@/app/ui";
 import { REJECT_REASONS } from "@/lib/community-rules";
 import { requireEditor } from "@/lib/auth";
@@ -11,6 +11,7 @@ import { AboutDraftForm, DraftAboutsButton } from "./about-drafts";
 import { approveTranslation } from "@/app/actions-translations";
 import { publicText } from "@/lib/translation";
 import { withTranslationColumns } from "@/lib/translation-column";
+import { FEED_DEAL_PREFIX } from "@/lib/feed-plan";
 
 // "Generar 10 borradores" (draftDealAbouts) calls the AI once per deal: give the page's server actions up to
 // 5 minutes; the action itself stops starting new drafts at 4 (ABOUT_TIME_BUDGET_MS)
@@ -31,6 +32,17 @@ async function loadShared() {
     FROM coupons c JOIN stores s ON s.id = c.store_id LEFT JOIN readers r ON r.id = c.shared_by
     WHERE c.shared_by IS NOT NULL AND c.review = 'pending'
     ORDER BY c.id DESC`).map((r) => ({ ...r }));
+}
+
+type FeedDeal = { id: number; title: string; url: string; discount: string; description: string; image_url: string; store_name: string; created_at: Date };
+
+// Catalogue deals waiting for an editor: only the store's recommended price backs their «antes» (see feed-sync.ts)
+async function loadFeedDeals() {
+  return (await sql()<FeedDeal[]>`
+    SELECT c.id, c.title, c.target_url AS url, c.discount, c.description, c.image_url, s.name AS store_name, c.created_at
+    FROM coupons c JOIN stores s ON s.id = c.store_id
+    WHERE c.external_id LIKE ${`${FEED_DEAL_PREFIX}%`} AND c.review = 'pending' AND c.archived = 0
+    ORDER BY s.name, c.id DESC`).map((r) => ({ ...r }));
 }
 
 type Reported = { id: number; title: string; store_name: string; reports: number; last_at: Date };
@@ -84,7 +96,7 @@ async function loadComments() {
 export default async function ModerationPage() {
   await requireEditor();
   await io();
-  const [shared, comments, drafts, reported, translations] = await Promise.all([loadShared(), loadComments(), loadAboutDrafts(), loadReported(), loadAutoTranslations()]);
+  const [shared, comments, drafts, reported, translations, feedDeals] = await Promise.all([loadShared(), loadComments(), loadAboutDrafts(), loadReported(), loadAutoTranslations(), loadFeedDeals()]);
 
   return (
     <div className="space-y-8">
@@ -122,6 +134,37 @@ export default async function ModerationPage() {
                 </select>
                 <button className={btnSecondaryCls}>Rechazar</button>
               </form>
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">Chollos de catálogos</h2>
+        <p className="text-sm text-neutral-600 dark:text-neutral-400">
+          Productos del catálogo de la tienda cuyo precio está muy por debajo de su PVP recomendado. Aún no tenemos 30 días de
+          historial propio para saber si es una bajada real: publícalo solo si el precio es bueno de verdad. Con historial, las
+          bajadas reales se publican solas.
+        </p>
+        {feedDeals.length === 0 && <p className="text-sm text-neutral-500">No hay chollos de catálogos pendientes.</p>}
+        {feedDeals.map((d) => (
+          <div key={d.id} className={`${cardCls} flex gap-4`}>
+            {/* eslint-disable-next-line @next/next/no-img-element -- the store's own image, any host */}
+            {d.image_url && <img src={d.image_url} alt="" width={72} height={72} className="h-18 w-18 shrink-0 rounded object-contain" loading="lazy" />}
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="text-sm text-neutral-500">{d.store_name} · −{d.discount} · {fmtDateTime(d.created_at)}</p>
+              <a href={d.url} target="_blank" rel="noopener noreferrer nofollow" className="font-medium text-blue-700 underline dark:text-blue-400">{d.title}</a>
+              <p className="text-sm text-neutral-600 dark:text-neutral-400">{d.description}</p>
+              <div className="flex gap-2">
+                <form action={publishFeedDeal}>
+                  <input type="hidden" name="id" value={d.id} />
+                  <button className={btnCls}>Publicar</button>
+                </form>
+                <form action={discardFeedDeal}>
+                  <input type="hidden" name="id" value={d.id} />
+                  <button className={btnSecondaryCls}>Descartar</button>
+                </form>
+              </div>
             </div>
           </div>
         ))}
