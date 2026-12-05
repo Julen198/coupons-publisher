@@ -12,14 +12,14 @@ import {
   csvRecords, dealFields, dealToday, feedListUrl, feedsToRead, feedUrl, productOfRow,
   type Deal, type FeedProduct, type FeedToRead, type PriceChange,
 } from "./feed-deals.ts";
-import { planDeals, FEED_DEAL_PREFIX, type LiveFeedDeal } from "./feed-plan.ts";
+import { planDeals, FEED_DEAL_PREFIX, MANUAL_PUBLISHED, type LiveFeedDeal } from "./feed-plan.ts";
 import { FEED_SQL } from "./feed-schema.ts";
+import { CATALOG, lineRank, passesLineBar, productLine } from "./feed-catalog.ts";
 
 
-// ponytail: the stores whose catalogues are read, by Awin advertiser id (Samsung, Honor, PcComponentes, Myprotein, Aosom,
-// JD Sports, Atmosfera Sport: the ones that convert, with feeds that stream in minutes). A setting in the panel when
-// someone needs to change it without a deploy.
-export const FEED_ADVERTISERS = new Set(["21707", "28527", "20982", "10603", "17092", "10121", "26255"]);
+// The stores whose catalogues are read, by Awin advertiser id: those with followed lines in feed-catalog.ts (Samsung,
+// PcComponentes, Honor). Next in line: JD Sports 10121 and Atmosfera Sport 26255 (sneakers); Myprotein and Aosom no.
+export const FEED_ADVERTISERS = new Set(Object.keys(CATALOG));
 // Fnac and El Corte Inglés have feeds of 300k-500k products: left out until there's a reason to read them
 const MAX_PRODUCTS = 250_000;
 // The cron's function has 800 s: no new feed starts after this
@@ -28,7 +28,7 @@ const CHUNK = 1000;
 const PREFIX = FEED_DEAL_PREFIX;
 // ponytail: review_reason of a deal this sync archived (price back up, sold out, gone): one an editor archived lacks it,
 // and only ours come back when the product is a deal again. A column of its own if anything else needs to tell them apart.
-const SYNC_ARCHIVED = "feed: retirado por la sincronización";
+export const SYNC_ARCHIVED = "feed: retirado por la sincronización";
 
 export interface FeedRun {
   store: string;
@@ -141,9 +141,15 @@ async function syncStore(store: StoreRow, feeds: readonly FeedToRead[], key: str
   const products = new Map<string, FeedProduct>();
   for (const feed of feeds) for (const [id, p] of await readProducts(feedUrl(key, feed.feedId))) products.set(id, p);
   const { added, repriced, firstSeen } = await savePrices(store.merchant_id, products, today);
-  const deals = await decide(store.merchant_id, products, firstSeen, today);
+  // every price is kept (a cheap dip still counts as the lowest), but deals and the panel only cover the followed lines
+  const followed = new Map([...products].filter(([, p]) => productLine(p.name, store.merchant_id)));
+  await saveCatalog(store.merchant_id, followed, today);
+  const deals = await decide(store.merchant_id, followed, firstSeen, today);
+  // no followed product read is a broken feed (or renamed products), not every deal gone: nothing is retired on it
+  const retiredManual = followed.size ? await retireManual(store, followed, today) : 0;
   const live = await sql()<{ id: number; external_id: string; review: string }[]>`
-    SELECT id, external_id, review FROM coupons WHERE store_id = ${store.id} AND archived = 0 AND external_id LIKE ${`${PREFIX}%`}`;
+    SELECT id, external_id, review FROM coupons WHERE store_id = ${store.id} AND archived = 0 AND external_id LIKE ${`${PREFIX}%`}
+      AND review_reason <> ${MANUAL_PUBLISHED}`;
   const others = await sql()<{ target_url: string }[]>`
     SELECT target_url FROM coupons WHERE store_id = ${store.id} AND archived = 0 AND (external_id IS NULL OR external_id NOT LIKE ${`${PREFIX}%`})`;
   const blocked = await sql()<{ external_id: string }[]>`
@@ -153,15 +159,44 @@ async function syncStore(store: StoreRow, feeds: readonly FeedToRead[], key: str
     blocked: new Set(blocked.map((b) => b.external_id.slice(PREFIX.length))),
     live: live.map((l): LiveFeedDeal => ({ id: l.id, productId: l.external_id.slice(PREFIX.length), review: l.review === "pending" ? "pending" : "" })),
     otherLandings: others.map((o) => o.target_url),
-    products,
+    products: followed,
     deals,
+    rank: (p) => lineRank(p.name, store.merchant_id),
   });
   // a run that read nothing is a broken feed, not every product gone: nothing is archived on it
-  const archive = products.size ? plan.archive : [];
+  const archive = followed.size ? plan.archive : [];
   if (archive.length) await sql()`UPDATE coupons SET archived = 1, review_reason = ${SYNC_ARCHIVED} WHERE id = ANY(${archive}::int[])`;
   for (const u of plan.update) await updateDeal(u.id, u.product, u.deal, store.name, today);
   const created = await createDeals(store, plan.create, publisherId, today);
-  return { store: store.name, feedId: feeds.map((f) => f.feedId).join("+"), read: products.size, added, repriced, created, updated: plan.update.length, archived: archive.length };
+  return { store: store.name, feedId: feeds.map((f) => f.feedId).join("+"), read: products.size, added, repriced, created, updated: plan.update.length, archived: archive.length + retiredManual };
+}
+
+// Name, link, picture and recommended price of the followed products, and the last day the feed sold them
+async function saveCatalog(merchantId: string, followed: ReadonlyMap<string, FeedProduct>, today: string) {
+  const rows = [...followed.values()].map((p) => ({
+    merchant_id: merchantId, product_id: p.id, price: p.price, first_seen: today,
+    line: productLine(p.name, merchantId) ?? "", name: p.name, url: p.url, image: p.image, old: p.old, seen: today,
+  }));
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    await sql()`
+      INSERT INTO feed_products ${sql()(rows.slice(i, i + CHUNK))}
+      ON CONFLICT (merchant_id, product_id) DO UPDATE SET line = excluded.line, name = excluded.name, url = excluded.url,
+        image = excluded.image, old = excluded.old, seen = excluded.seen`;
+  }
+}
+
+// A deal an editor published by hand stands while its price does: gone from the feed, or a new price since → retired
+// (marked as ours, so it comes back by itself if it turns into a real drop)
+async function retireManual(store: StoreRow, followed: ReadonlyMap<string, FeedProduct>, today: string): Promise<number> {
+  const done = await sql()`
+    UPDATE coupons c SET archived = 1, review_reason = ${SYNC_ARCHIVED}
+    WHERE c.store_id = ${store.id} AND c.archived = 0 AND c.review_reason = ${MANUAL_PUBLISHED}
+      AND c.external_id LIKE ${`${PREFIX}%`}
+      AND (NOT (substr(c.external_id, ${PREFIX.length + 1}) = ANY(${[...followed.keys()]}::text[]))
+        OR EXISTS (SELECT 1 FROM feed_prices f WHERE f.merchant_id = ${store.merchant_id}
+          AND f.product_id = substr(c.external_id, ${PREFIX.length + 1}) AND f.day > c.checked_at::date AND f.day <= ${today}::date))
+    RETURNING c.id`;
+  return done.length;
 }
 
 // New products and price changes only: a product whose price didn't move costs no write
@@ -198,7 +233,7 @@ async function decide(merchantId: string, products: ReadonlyMap<string, FeedProd
   const deals = new Map<string, Deal>();
   for (const p of products.values()) {
     const deal = dealToday({ changes: history.get(p.id) ?? [], firstSeen: firstSeen.get(p.id) ?? today, price: p.price, feedOld: p.old, today });
-    if (deal) deals.set(p.id, deal);
+    if (deal && passesLineBar(p.name, merchantId, deal)) deals.set(p.id, deal);
   }
   return deals;
 }

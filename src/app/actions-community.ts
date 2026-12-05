@@ -1,6 +1,6 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { after } from "next/server";
 import { fillProductImages } from "@/lib/fill-product-images";
 import { sql } from "@/lib/db";
@@ -15,6 +15,7 @@ import { AiBudgetError } from "@/lib/ai-budget";
 import { ABOUT_MAX, ABOUT_MIN, aboutOutOfTime, cleanAbout, pickAboutCandidates } from "@/lib/deal-about";
 import { siteCoupons } from "@/lib/public-site";
 import { FEED_DEAL_PREFIX } from "@/lib/feed-plan";
+import { FEED_CATALOG_TAG } from "@/lib/feed-catalog-db";
 import type { Store } from "@/lib/db";
 
 // Moderation of what readers contribute. Every action checks the role first and validates its ids.
@@ -67,6 +68,7 @@ export async function publishFeedDeal(f: FormData) {
     WHERE id = ${id} AND external_id LIKE ${`${FEED_DEAL_PREFIX}%`} AND review = 'pending' AND archived = 0
     RETURNING title`;
   if (rows[0]) await logActivity(`Publicado chollo de catálogo: ${rows[0].title}`);
+  updateTag(FEED_CATALOG_TAG);
   refresh();
 }
 
@@ -76,6 +78,7 @@ export async function discardFeedDeal(f: FormData) {
   await sql()`
     UPDATE coupons SET archived = 1, review = 'rejected', review_reason = ''
     WHERE id = ${id} AND external_id LIKE ${`${FEED_DEAL_PREFIX}%`} AND review = 'pending'`;
+  updateTag(FEED_CATALOG_TAG);
   refresh();
 }
 

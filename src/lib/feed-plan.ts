@@ -4,6 +4,9 @@ import { variantKey, type Deal, type FeedProduct } from "./feed-deals.ts";
 
 // coupons.external_id of a catalogue deal: "feedawin:<Awin product id>"
 export const FEED_DEAL_PREFIX = "feedawin:";
+// review_reason of a catalogue deal an editor published from Panel → Chollos: the sync leaves it alone while the price
+// holds, and retires it when the price moves or the product leaves the feed
+export const MANUAL_PUBLISHED = "feed: publicado a mano";
 
 // New deals backed by our own 30-day history, per store and run: the best drops first, the rest wait for the next run
 export const MAX_NEW_AUTO = 10;
@@ -28,6 +31,7 @@ export interface PlanInput {
   blocked?: ReadonlySet<string>; // product ids whose feed deal an editor archived: never made again
   products: ReadonlyMap<string, FeedProduct>; // every product read in this run (on sale, priced in euros)
   deals: ReadonlyMap<string, Deal>; // product id → deal, for the products whose price is one today
+  rank?: (p: FeedProduct) => number; // the review queue's order, lower first (then the most euros saved)
 }
 
 const landing = (u: string) => {
@@ -75,11 +79,12 @@ export function planDeals(input: PlanInput): DealPlan {
   // is mostly the most inflated RRP (and expensive tech is what converts)
   const saved = (c: { product: FeedProduct; deal: Deal }) => c.deal.was - c.product.price;
   const byId = (a: { product: FeedProduct }, b: { product: FeedProduct }) => a.product.id.localeCompare(b.product.id);
+  const rank = (c: { product: FeedProduct }) => input.rank?.(c.product) ?? 0;
   const candidates = [...best.values()];
   const pendingNow = input.live.filter((l) => l.review === "pending" && !archive.includes(l.id)).length;
   const create = [
     ...candidates.filter((c) => c.deal.publish === "auto").sort((a, b) => b.deal.percent - a.deal.percent || byId(a, b)).slice(0, MAX_NEW_AUTO),
-    ...candidates.filter((c) => c.deal.publish === "review").sort((a, b) => saved(b) - saved(a) || byId(a, b)).slice(0, Math.max(0, MAX_PENDING - pendingNow)),
+    ...candidates.filter((c) => c.deal.publish === "review").sort((a, b) => rank(a) - rank(b) || saved(b) - saved(a) || byId(a, b)).slice(0, Math.max(0, MAX_PENDING - pendingNow)),
   ];
   return { create, update, archive };
 }

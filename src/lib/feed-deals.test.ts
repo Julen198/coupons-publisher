@@ -96,6 +96,7 @@ test("variantKey groups colours, sizes and flavours of the same product, whateve
   assert.equal(variantKey({ name: "Zapatillas Air Max 90 Blanco Talla 42" }), variantKey({ name: "Zapatillas Air Max 90 Negro Talla 44" }));
   assert.equal(variantKey({ name: "HONOR Magic8 Pro Sky Cyan" }), variantKey({ name: "HONOR Magic8 Pro Black" }));
   assert.notEqual(variantKey({ name: "Galaxy S26 Ultra 256GB" }), variantKey({ name: "Galaxy S26 Ultra 512GB" }));
+  assert.equal(variantKey({ name: "Samsung Galaxy S26 Ultra Exclusivo Online - Oro Rosa" }), variantKey({ name: "Samsung Galaxy S26 Ultra - Negro" }));
 });
 
 

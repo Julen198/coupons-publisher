@@ -195,6 +195,7 @@ export function variantKey(p: { name: string }): string {
   const words = fold(p.name)
     .split(/\s[-–]\s|,|\(/)[0]
     .replace(/\btalla\s+\S+/g, "")
+    .replace(/\bexclusivo online\b/g, "") // Samsung sells the same phone «Exclusivo Online» in its web-only colours
     .split(/[^a-z0-9]+/)
     .filter((w) => w && !COLOURS.has(w));
   return words.join(" ");

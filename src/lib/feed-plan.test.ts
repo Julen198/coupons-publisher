@@ -77,6 +77,13 @@ test("planDeals never brings back a deal an editor archived", () => {
   assert.deepEqual(plan.create.map((c) => c.product.id), ["2"]);
 });
 
+test("planDeals orders the review queue by the given rank before euros saved", () => {
+  const products = new Map([["1", product("1", { name: "Tele", price: 900 })], ["2", product("2", { name: "Movil", price: 500 })]]);
+  const deals = new Map<string, Deal>([["1", { publish: "review", was: 1800, percent: 50 }], ["2", { publish: "review", was: 600, percent: 17 }]]);
+  const rank = (p: FeedProduct) => (p.name === "Movil" ? 0 : 1);
+  assert.deepEqual(planDeals({ ...empty, products, deals, rank }).create.map((c) => c.product.id), ["2", "1"]);
+});
+
 test("planDeals puts the most euros saved first among the deals that only have the store's recommended price", () => {
   const products = new Map([["1", product("1", { price: 80 })], ["2", product("2", { price: 900 })]]);
   const deals = new Map<string, Deal>([["1", { publish: "review", was: 240, percent: 67 }], ["2", { publish: "review", was: 1300, percent: 31 }]]);

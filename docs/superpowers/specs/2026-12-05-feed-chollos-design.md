@@ -57,6 +57,38 @@ reales nosotros.
    duplicar una promoción viva con la misma página, máx. 10 nuevos con historial por tienda y ejecución (más % primero)
    y máx. 10 pendientes por tienda (más euros ahorrados primero: el mayor % suele ser el PVP más inflado).
 
+## Panel → Chollos (añadido el 2026-12-05)
+
+Se empieza solo con **Samsung** (`FEED_ADVERTISERS`) y solo con sus líneas más buscadas según Google Trends ES
+(sept–dic 2026): **TV, Galaxy S26, Galaxy Watch, Galaxy A57 y Galaxy Tab** (`feed-catalog.ts` `productLine`, por
+nombre; fundas, correas, teclados y marcos fuera). Search Console apenas tenía búsquedas de Samsung (25 impresiones en
+90 días): todo por ganar. Los precios se guardan de todos los productos; los chollos y el panel, solo de esas líneas.
+
+- `feed_products` guarda además `line`, `name`, `url`, `image`, `old` (PVP) y `seen` (último día en el feed) de los
+  productos seguidos (~150).
+- `/panel/chollos`: lista con filtros por línea, estado y nombre; PVP, precio actual, mínimo de los 30 días antes,
+  mini gráfica de 90 días y estado (publicado, pendiente, precio normal, descartado, retirado, fuera del catálogo).
+- `/panel/chollos/<id de Awin>`: PVP, precio actual, mínimo de 30 días, mínimo/máximo visto, gráfica (30/90/365
+  días), tabla de cambios y vista previa del texto en la web. **Publicar chollo** a mano solo si el precio está por
+  debajo del mínimo de 30 días o del PVP (`manualDeal`); a precio normal no hay «antes» que decir. Se marca
+  `review_reason = 'feed: publicado a mano'`: la sincronización no lo toca mientras el precio se mantenga y lo retira
+  si cambia o desaparece del feed. **Retirar/Descartar** lo archiva para siempre.
+
+### Más tiendas (2026-12-05)
+
+Líneas por tienda en `feed-catalog.ts` (`CATALOG`), en el orden de la cola de revisión, cada una con su listón sobre
+el PVP mientras no haya 30 días de historial:
+
+- **Samsung**: Galaxy S26, A57, Watch, Tab (15 %) y TV (55 %: su PVP es el de lanzamiento, todas estaban al 30-50 %).
+- **PcComponentes**: iPhone 16/17, Consolas (Switch 2, Xbox Series; no hay PS5 en el feed), AirPods, MacBook,
+  tarjetas gráficas RTX 5060-5090, portátiles gaming con RTX 50 y robots aspiradores (15 %). Sus precios se mueven de
+  verdad (el «precio anterior» suele ser el mismo): el historial propio es el que encontrará los chollos.
+- **Honor**: móviles (40 %: el Magic V5 salía «al −50 %»), tablets y relojes (15 %). Sin reacondicionados.
+
+~850 productos seguidos (unos 125 de Honor y Samsung juntos, unos 690 de PcComponentes); los precios se guardan de
+todo el catálogo (~150k filas el primer día por PcComponentes, después solo los cambios). Panel → Chollos filtra por
+tienda y línea. Fuera: Myprotein (vive en «−45 %»), Aosom; JD Sports y Atmosfera (zapatillas), segunda fase.
+
 **Ojo, día 31:** los chollos aprobados por PVP recomendado pasan a juzgarse con historial propio; los que no tengan una
 bajada real se archivan a la vez.
 
